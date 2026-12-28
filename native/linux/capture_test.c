@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
   if (bv_host_open() < 0) return fail("open the person's side");
   bv_view_config cfg = { .width = 1000, .height = 700, .codec = BV_CODEC_H264, .flags = BV_VIEW_GRAB_KEYS };
   if (bv_view_open(&cfg, (const uint8_t *)"capture", 7, &v) < 0) return fail("view");
-  drain(800); look(-9000, -9000, 1); look(500, 350, 1); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .flags = BV_IN_NO_POS }); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS });
+  drain(800); look(-9000, 9000, 1); look(500, -350, 1); /* the top left corner opens GNOME's overview */ act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .flags = BV_IN_NO_POS }); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS });
   key(0xe1, 1); key(0xe1, 0); drain(300);
   if (argc > 1) { int r = grab(); printf("%s, now hanging\n", r < 0 ? "not captured" : "captured"); fflush(stdout); if (r < 0) return fail("capture"); sleep(20); puts("FAIL still running"); return 1; }
   zero(); look(5, 5, 10); CHECK(abs_moves > 0 && !rel_moves, "%s, not captured: moves are positions", SDL_GetCurrentVideoDriver());

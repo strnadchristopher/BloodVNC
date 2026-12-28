@@ -26,7 +26,7 @@ Later connections need only the device keys. A changed host key is an error, nev
 
 ## Exposure
 
-By default the host accepts peers only from loopback, private and link-local ranges, and Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48. There is no setting to accept public addresses.
+By default the host accepts peers only from loopback, private and link-local ranges, and Tailscale's 100.64.0.0/10. For IPv6, private means all of fc00::/7, which includes Tailscale's fd7a:115c:a1e0::/48. There is no setting to accept public addresses.
 
 ## On the host
 

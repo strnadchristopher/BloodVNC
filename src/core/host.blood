@@ -261,7 +261,8 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
                 let r = std.bytes.Reader.new(m.body)
                 let epoch = r.u32_le() ?? 0
                 let id = r.u64_le() ?? 0
-                if stream == 0 || epoch.to_u64() != l.epoch.load(.Acquire) { continue }
+                // Zero comes from a viewer that has seen no picture yet. It needs the first one again.
+                if stream == 0 || (epoch != 0 && epoch.to_u64() != l.epoch.load(.Acquire)) { continue }
                 // An ack that stays behind means the last picture was lost and nothing followed it.
                 if m.kind == MSG_ACK { note_ack(l, id, now) }
                 let lost = m.kind == MSG_RECOVER || (id < l.sent.load(.Acquire) && since(now, l.sent_at.load(.Relaxed)) > 150_000_000)

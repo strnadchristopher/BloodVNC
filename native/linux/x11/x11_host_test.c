@@ -110,8 +110,8 @@ int main(int argc, char **argv) {
   bv_cursor cu = { 0 }; n = bv_host_cursor(s, 1000, 0, &cu, buf, sizeof buf);
   CHECK(n >= 4 && cu.visible && abs(cu.x - vx) < 40, "cursor image %ux%u at %d,%d", cu.width, cu.height, cu.x, cu.y);
   while (bv_host_cursor(s, 50, cu.serial, &cu, buf, sizeof buf) > 0) {}
-  send1(s, (bv_input){ .type = BV_IN_MOVE, .x = 30000, .y = 30000 }); n = bv_host_cursor(s, 1000, cu.serial, &cu, buf, sizeof buf);
-  CHECK(n == 1 && abs(cu.x - 30000) < 60, "cursor move reported: %d at %d", n, cu.x);
+  send1(s, (bv_input){ .type = BV_IN_MOVE, .x = 15000, .y = 15000 }); n = bv_host_cursor(s, 1000, cu.serial, &cu, buf, sizeof buf);
+  CHECK(n == 1 && abs(cu.x - 15000) < 60, "cursor move reported: %d at %d", n, cu.x);
   CHECK(bv_host_stream_stop(s) == 0 && bv_host_stream_next(s, 0, &f, buf, sizeof buf) == BV_E_GONE, "stop");
   bv_host_close(); printf("%d failed\n", bad); return bad != 0;
 }

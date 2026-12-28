@@ -777,6 +777,16 @@ extern "C" int32_t bv_host_input(uint64_t h, const bv_input *e, size_t count) {
       }
       case BV_IN_KEY:
         if (v.code < 1 || v.code > 255 || (!v.value && !g_keys[v.code])) break;
+        if (v.code == 0x0f && v.value && (g_keys[0xe3] || g_keys[0xe7])) { // Windows ignores a simulated Win+L
+          INPUT none[2] = {}; // an unused key, so letting go of Win doesn't open Start
+          none[0].type = none[1].type = INPUT_KEYBOARD;
+          none[0].ki.wVk = none[1].ki.wVk = 0xe8;
+          none[1].ki.dwFlags = KEYEVENTF_KEYUP;
+          SendInput(2, none, sizeof(INPUT));
+          release_everything();
+          LockWorkStation();
+          break;
+        }
         g_keys[v.code] = v.value != 0;
         send_key(v.code, v.value != 0);
         break;

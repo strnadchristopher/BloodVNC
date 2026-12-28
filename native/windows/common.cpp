@@ -106,3 +106,5 @@ bool bvw_is_system() {
   CloseHandle(t);
   return yes;
 }
+
+namespace { struct BeforeMain { BeforeMain() { bvw_service_before_main(); } } g_before_main; }

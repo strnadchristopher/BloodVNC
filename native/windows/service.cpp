@@ -212,7 +212,10 @@ void WINAPI service_main(DWORD, LPWSTR *) {
   report(SERVICE_STOPPED);
 }
 
-void before_main() {
+} // namespace
+
+// Called from common.cpp: a file nothing else refers to is left out of the program by the linker.
+void bvw_service_before_main() {
   const wchar_t *line = GetCommandLineW();
   if (!wcsstr(line, L"--bv-service")) return;
   int n = 0;
@@ -227,7 +230,8 @@ void before_main() {
   }
   ExitProcess(r);
 }
-struct BeforeMain { BeforeMain() { before_main(); } } g_before_main;
+
+namespace {
 
 int32_t query() {
   SC_HANDLE m = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);

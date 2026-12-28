@@ -39,6 +39,7 @@ uint64_t bvw_now_ns();
 void bvw_wide(const uint8_t *s, size_t len, wchar_t *out, int cap);
 HICON bvw_app_icon(int size);
 bool bvw_is_system(); // running as LocalSystem, so under the service
+void bvw_service_before_main(); // runs and exits when started as `--bv-service ...`
 // USB HID usage (page 7) for a set 1 scan code, 0 if unknown.
 uint32_t bvw_hid_from_scan(uint32_t scan, bool extended);
 // The reverse: scan code, with 0xE000 added for extended keys. 0 if unknown.

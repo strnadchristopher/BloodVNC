@@ -86,6 +86,27 @@ static void codec_test(uint32_t codec, int w, int h) {
     printf("%s %dx%d: 60 frames decoded, worst luma PSNR %.1f dB; recovered with a %s of %zu KB at %.1f dB\n", name, w, h, worst,
            viaKey ? "key frame" : "long-term reference", bytes / 1024, q);
 
+    // Asking again from the same frame must give a key frame, or a client could loop.
+    [enc recoverFrom:good];
+    d = [enc encode:src[6] info:&f];
+    CHECK(f.flags & BV_FRAME_KEY, "%s second recovery wasn't a key frame", name);
+    out = [dec decode:d.bytes length:d.length info:&f status:&st];
+    if (out) CVPixelBufferRelease(out);
+    // Later losses must never refer to a frame lost in an earlier one.
+    uint64_t have = f.id;
+    for (int round = 0; round < 20; round++) {
+        for (int i = 0; i < 1 + round % 5; i++) [enc encode:src[i] info:&f];
+        [enc recoverFrom:have];
+        for (int i = 0; i < 1 + round % 3; i++) {
+            d = [enc encode:src[(round + i) % 30] info:&f];
+            out = [dec decode:d.bytes length:d.length info:&f status:&st];
+            uint8_t why[200];
+            int32_t wn = out ? 0 : bv_last_error(why, sizeof why);
+            CHECK(out, "%s round %d frame %d id %llu ref %u key %u gave %d %.*s", name, round, i, f.id, f.ref_id_lo, f.flags & BV_FRAME_KEY, st, wn, why);
+            if (out) have = f.id, CVPixelBufferRelease(out);
+        }
+    }
+
     // Garbage and truncation must fail cleanly.
     bv_frame bad = f;
     bad.flags = 0, bad.ref_id_lo = 0;
@@ -171,6 +192,7 @@ int main(void) {
         printf("%d keys map both ways; decodes mask %d\n", keys, bv_view_codecs());
         codec_test(BV_CODEC_HEVC, 1280, 720);
         codec_test(BV_CODEC_H264, 1280, 720);
+        if (getenv("CODEC_ONLY")) return g_bad != 0;
         view_test(BV_CODEC_HEVC, 2560, 1440, 300);
         view_test(BV_CODEC_HEVC, 3840, 2160, 300);
         view_test(BV_CODEC_H264, 1920, 1080, 300);

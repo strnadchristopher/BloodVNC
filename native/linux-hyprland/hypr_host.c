@@ -182,6 +182,7 @@ typedef struct {
   int guard_fd; pid_t guard; char undo[4096], home[64], focus[64]; int shown, px, py;
   char woke[64]; uint64_t lost; /* a screen we turned on; when the monitor vanished */
   /* cursor */
+  atomic_int cagain; /* the monitor came back: open the pointer capture again */
   pthread_mutex_t cmu; conn cc; capture ccap; struct ext_image_copy_capture_cursor_session_v1 *cs; struct wl_buffer *cbuf; uint8_t *cpix; size_t ccap_len;
   uint32_t cw, ch, chw, chh; uint8_t *cimg; int cx, cy, chx, chy, cvis, cmoved; uint64_t cserial; double lw, lh; char cout[64];
   /* input, guarded by in.mu */
@@ -508,7 +509,7 @@ int32_t bv_hypr_host_stream_next(uint64_t id, uint32_t timeout_ms, bv_frame *inf
             char q[160]; free(ctl("eval hl.dispatch(hl.dsp.focus({monitor=%s})) hl.dispatch(hl.dsp.cursor.move({x=%d,y=%d}))", lua_q(s->focus, q, sizeof q), s->px, s->py)); s->focus[0] = 0;
           }
           pthread_mutex_lock(&in.mu); s->pout[0] = 0; pthread_mutex_unlock(&in.mu);
-          pthread_mutex_lock(&s->cmu); s->cout[0] = 0; pthread_mutex_unlock(&s->cmu); continue;
+          atomic_store(&s->cagain, 1); continue;
         }
         if (bv_now() >= end) break;
         usleep(50000); continue;
@@ -583,7 +584,7 @@ int32_t bv_hypr_host_cursor(uint64_t id, uint32_t timeout_ms, uint64_t known, bv
   pthread_mutex_lock(&s->cmu);
   for (;;) {
     if (s->dead) { r = BV_E_GONE; break; }
-    if (s->cc.d && strcmp(s->cout, s->out)) cursor_close(s);
+    if ((atomic_exchange(&s->cagain, 0) || strcmp(s->cout, s->out)) && s->cc.d) cursor_close(s);
     if (!s->cc.d && (r = cursor_open(s)) < 0) { cursor_close(s); break; }
     capture *c = &s->ccap; size_t n = (size_t)s->chw * s->chh * 4;
     int fresh = s->cimg && s->cserial && s->cserial != known;
@@ -606,7 +607,7 @@ int32_t bv_hypr_host_cursor(uint64_t id, uint32_t timeout_ms, uint64_t known, bv
     if (conn_wait(&s->cc, s->wake, -1, left) < 0) { r = BV_E_GONE; break; }
     if (c->ready) { cursor_take(s); cap_disarm(c); }
     else if (c->failed) { cap_disarm(c); usleep(5000); }
-    else if (left <= 0) break;
+    if (left <= 0) break; /* also while captures keep failing, as they do once the monitor is gone */
   }
   pthread_mutex_unlock(&s->cmu); drop(s);
   return r;

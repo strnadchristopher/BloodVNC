@@ -164,3 +164,14 @@ test "failures block one address after five and everyone after twenty, for a min
     assert !may_try(mut log, v4(10, 0, 0, 3), start)
     assert may_try(mut log, a, start + 61_000_000_000)
 }
+
+test "a new stream is known before its first picture, and never goes backwards" {
+    let a = assembler()
+    assert expect_epoch(mut a, 1)
+    assert current_epoch(a) == 1
+    assert last_shown(a) == 0
+    assert !expect_epoch(mut a, 1)
+    assert !expect_epoch(mut a, 0)
+    assert expect_epoch(mut a, 2)
+    assert current_epoch(a) == 2
+}

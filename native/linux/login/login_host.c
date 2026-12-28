@@ -22,13 +22,13 @@ BV_HOST_BACKEND(bv_login)
 
 typedef struct {
   uint64_t id; bv_stream_config cfg; login_monitor m; atomic_int refs, stop, want_key; _Atomic uint32_t kbps, fps;
-  pthread_mutex_t cap; bvc_encoder *enc; int codec, no_gpu; uint32_t cur_kbps, fb; uint64_t next_id, last_ns, sent_ns;
+  pthread_mutex_t cap; bvc_encoder *enc; int codec, no_gpu; uint32_t cur_kbps, fb; uint64_t next_id, last_ns, sent_ns; uint8_t *shadow; size_t shadow_len;
   bv_frame pend; bvc_packet pkt; int has_pend, resized;
 } stream;
 #define MAX_STREAM 4
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER, ask_lock = PTHREAD_MUTEX_INITIALIZER, in_lock = PTHREAD_MUTEX_INITIALIZER;
 static stream *streams[MAX_STREAM]; static uint64_t next_stream = 1;
-static uint8_t held[32], held_btn;
+static uint8_t held[32], held_btn; static _Atomic uint64_t typed_ns;
 /* The login screen draws its pointer in hardware, where a capture can't see it, so we send our own. */
 static pthread_mutex_t cur_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cur_moved = PTHREAD_COND_INITIALIZER;
 static int cur_x = 32768, cur_y = 32768; static uint64_t cur_n = 1;
@@ -93,7 +93,7 @@ static void release(stream *s) {
   int gone = --s->refs == 0;
   if (gone) for (int i = 0; i < MAX_STREAM; i++) if (streams[i] == s) streams[i] = NULL;
   pthread_mutex_unlock(&lock);
-  if (gone) { bvc_enc_close(s->enc); pthread_mutex_destroy(&s->cap); free(s); }
+  if (gone) { bvc_enc_close(s->enc); free(s->shadow); pthread_mutex_destroy(&s->cap); free(s); }
 }
 static int open_encoder(stream *s) {
   char err[200] = ""; int w = s->m.w & ~1, h = s->m.h & ~1;
@@ -130,24 +130,34 @@ int32_t bv_login_host_stream_start(const bv_stream_config *cfg, uint64_t *out) {
   s->refs = 1; release(s);
   return r < 0 ? r : bv_set_error(BV_E_FAIL, "too many streams");
 }
-/* Plain pixels, for machines without a GPU encoder. */
+/* Plain pixels, for machines without a GPU encoder. 2: nothing changed since the last one.
+ * The copy matters: screen memory is slow to read, and encoders read it more than once. */
 static int copy_in(stream *s, const login_frame *f, int fd, int64_t pts, int key) {
   if (f->modifier != DRM_FORMAT_MOD_LINEAR && f->modifier != DRM_FORMAT_MOD_INVALID) return -1;
   if (f->fourcc != DRM_FORMAT_XRGB8888 && f->fourcc != DRM_FORMAT_ARGB8888) return -1;
   size_t at = f->offset[0] + (size_t)f->m.y * f->stride[0] + (size_t)f->m.x * 4, len = f->offset[0] + (size_t)f->stride[0] * f->height;
   uint8_t *p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0); if (p == MAP_FAILED) return -1;
   struct dma_buf_sync b = { DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ }; ioctl(fd, DMA_BUF_IOCTL_SYNC, &b);
-  int r = bvc_enc_pixels(s->enc, p + at, (int)f->stride[0], f->m.w, f->m.h, NULL, 0, pts, key, &s->pkt);
+  size_t row = (size_t)f->m.w * 4, size = row * (size_t)f->m.h; int same = s->shadow && s->shadow_len == size, r = 2;
+  if (!same) { free(s->shadow); s->shadow = malloc(size + row); s->shadow_len = size; }
+  for (int y = 0; s->shadow && y < f->m.h; y++) {
+    uint8_t *old = s->shadow + (size_t)y * row, *line = s->shadow + size;
+    memcpy(line, p + at + (size_t)y * f->stride[0], row);
+    if (!same || memcmp(old, line, row)) { memcpy(old, line, row); same = 0; }
+  }
   b.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ; ioctl(fd, DMA_BUF_IOCTL_SYNC, &b);
   munmap(p, len);
+  if (!s->shadow) { s->shadow_len = 0; return -1; }
+  if (!same || key || s->next_id == 1) r = bvc_enc_pixels(s->enc, s->shadow, (int)row, f->m.w, f->m.h, NULL, 0, pts, key, &s->pkt);
   return r;
 }
 static int32_t grab(stream *s, uint64_t now) {
   login_frame f; int fd[4], n = 0, r = -1, key = s->want_key; int64_t pts = (int64_t)(now / 1000);
   if (keeper(LOGIN_FRAME, s->m.id, &f, sizeof f, fd, &n) < 0) return BV_E_GONE;
   if (!f.planes || n < f.planes) { for (int i = 0; i < n; i++) close(fd[i]); return 0; } /* blank for now */
-  /* A new buffer means a new picture. Some login screens draw into the same one, so look at that now and then too. */
-  if (f.fb == s->fb && !key && now - s->last_ns < 66000000) { for (int i = 0; i < n; i++) close(fd[i]); return 0; }
+  /* A new buffer means a new picture. Some login screens draw into the same one, so look at that now and then too,
+   * and often while someone is typing or pointing. */
+  if (f.fb == s->fb && !key && now - s->last_ns < (now - typed_ns < 700000000 ? 16000000 : 100000000)) { for (int i = 0; i < n; i++) close(fd[i]); return 0; }
   if (f.m.w != s->m.w || f.m.h != s->m.h) { s->m.w = f.m.w; s->m.h = f.m.h; s->resized = 1; if ((r = open_encoder(s)) < 0) goto done; key = 1; }
   r = -1;
   int whole = !f.m.x && !f.m.y && (uint32_t)f.m.w == f.width && (uint32_t)f.m.h == f.height;
@@ -159,7 +169,7 @@ static int32_t grab(stream *s, uint64_t now) {
     if ((r = bvc_enc_dmabuf(s->enc, &d, pts, key, &s->pkt)) < 0) s->no_gpu = 1;
   }
   if (r < 0 && (r = copy_in(s, &f, fd[0], pts, key)) < 0) r = bv_set_error(BV_E_FAIL, "can't read this GPU's login screen (format %.4s, layout %llx)", (char *)&f.fourcc, (unsigned long long)f.modifier);
-  else { s->fb = f.fb; s->last_ns = now; if (key) s->want_key = 0; r = 1; }
+  else { s->fb = f.fb; s->last_ns = now; if (key) s->want_key = 0; r = r == 2 ? 0 : 1; }
 done:
   for (int i = 0; i < n; i++) close(fd[i]);
   return r;
@@ -273,6 +283,7 @@ static void point(const bv_input *e, const login_monitor *m, const login_list *l
 int32_t bv_login_host_input(uint64_t id, const bv_input *ev, size_t n) {
   static int rx, ry; static login_list l; static uint64_t l_at; login_monitor m; int have = 0;
   if (id) { stream *s = hold(id); if (!s) return BV_E_GONE; m = s->m; have = 1; release(s); }
+  typed_ns = bv_now();
   pthread_mutex_lock(&in_lock);
   if (id && bv_now() - l_at > 1000000000) { keeper(LOGIN_LIST, 0, &l, sizeof l, NULL, NULL); l_at = bv_now(); }
   for (size_t i = 0; i < n; i++) {

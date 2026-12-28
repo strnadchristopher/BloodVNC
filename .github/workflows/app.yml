@@ -51,7 +51,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: smoke
-          path: tools/smoke.ps1
+          path: tools/*.ps1
   run:
     needs: build
     runs-on: windows-latest
@@ -63,6 +63,14 @@ jobs:
       - name: Host, pair, view, window
         shell: powershell
         run: ./smoke.ps1
+      - name: Use the app window
+        if: always()
+        shell: powershell
+        run: ./window-smoke.ps1
+      - name: Open the viewer 30 times
+        if: always()
+        shell: powershell
+        run: ./viewer-stress.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

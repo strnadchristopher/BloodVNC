@@ -60,6 +60,7 @@ struct View {
   SRWLOCK cap_lock = SRWLOCK_INIT;
   HWINEVENTHOOK switch_hook = nullptr;
   volatile bool captured = false;
+  volatile bool hush = false;           // just let go of a game that may still hold the host's pointer
   POINT let_go_at = {};                 // where the pointer reappears
   int abs_x = 0, abs_y = 0;             // last position from a device that reports positions
   bool abs_known = false;
@@ -202,6 +203,7 @@ void let_go(View *v, int why) { // any thread, and it must work while the main t
     Lock l(v->cap_lock);
     if (!v->captured) return;
     v->captured = false;
+    { Lock c(v->clock); v->hush = !v->remote.visible; }
     ClipCursor(nullptr);
     if (GetForegroundWindow() == v->hwnd) SetCursorPos(v->let_go_at.x, v->let_go_at.y);
   }
@@ -568,7 +570,11 @@ void mouse(View *v, HWND h, int x, int y, uint32_t button, bool down) {
   if (v->over_overlay) { v->over_overlay = false; push(v, BV_EV_OVERLAY, 0, 0, 3); }
   int rx, ry;
   bool inside = to_video(v, x, y, &rx, &ry);
-  if (!button) { if (inside || v->buttons) push_input(v, BV_IN_MOVE, 0, rx, ry, 0); return; }
+  if (v->hush) { // a position would jerk the view of a game that holds the pointer
+    Lock l(v->clock);
+    if (v->remote.visible || (down && inside)) v->hush = false;
+  }
+  if (!button) { if (!v->hush && (inside || v->buttons)) push_input(v, BV_IN_MOVE, 0, rx, ry, 0); return; }
   uint32_t bit = 1u << button;
   if (down ? !inside : !(v->buttons & bit)) return;
   if (down) { if (!v->buttons) SetCapture(h); v->buttons |= bit; }
@@ -592,7 +598,7 @@ int32_t capture_start(View *v) {
   v->abs_known = false;
   InterlockedExchange64(&v->polled, (LONG64)GetTickCount64());
   hook_set(v, true);
-  { Lock l(v->cap_lock); v->captured = true; }
+  { Lock l(v->cap_lock); v->captured = true; v->hush = false; }
   confine(v);
   place_let_go(v);
   { Lock l(v->gpu); draw(v); }

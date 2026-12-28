@@ -69,6 +69,10 @@ priv fn home(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
     }
     let side: f32 = if s.sharing { 57.0 + s.share_addresses.len().to_f32() * 32.0 + (if s.share_code.len() > 0 { 40.0 } else { 0.0 }) + s.peers.len().to_f32() * 48.0 } else { 57.0 }
     let room = v.height() - EDGE * 2.0 - 56.0 - 32.0 - 24.0 * 3.0 - side - (if s.trouble is .None | .ShareFailed { 0.0 } else { 44.0 })
+    if s.recents.len() == 0 {
+        v.col("first", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v => mark(mut v, 96.0, l.mark) }
+        return
+    }
     rows(mut v, s, l, shown.len(), ROW, room) { mut v, at, top => machine(mut v, s, l, shown[at], at, at + 1 == shown.len(), top) }
 }
 
@@ -228,6 +232,7 @@ priv fn changed(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodv
 priv fn connecting(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
     v.key(.Escape, ui.Mods {}, .Back)
     v.col("wait", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
+        mark(mut v, 56.0, l.mark)
         words(mut v, "host", s.host, HUGE, ui.FACE_SEMIBOLD, l.text)
         words(mut v, "state", "Connecting", BODY, ui.FACE_REGULAR, l.quiet)
         v.describe_live_polite()

@@ -14,8 +14,8 @@ pub struct Pace {
 }
 
 const SLACK_NS: u64 = 20_000_000
-/// Over UDP a lost picture is only noticed when later ones arrive, so more must be on their way.
-const SLACK_UDP_NS: u64 = 60_000_000
+/// Over UDP a lost picture is only noticed when later ones arrive. So when the viewer falls silent, more may follow.
+const SLACK_LOST_NS: u64 = 60_000_000
 /// Older viewers acknowledge ten times a second instead of after each picture.
 const SLACK_OLD_NS: u64 = 120_000_000
 /// How long the quickest trip counts. Then the queue empties once, so that a changed network is measured afresh.
@@ -60,10 +60,11 @@ pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, now: u64) {
 pub fn pace_force(mut p: Pace) { p.forced = true }
 
 /// Whether to capture and send another picture now.
-pub fn pace_ready(p: Pace, udp: bool) -> bool {
+pub fn pace_ready(p: Pace, udp: bool, now: u64) -> bool {
     if p.forced || p.waiting.len() == 0 { return true }
     if p.drain || p.best == 0 { return false }
-    let slack = if !p.prompt { SLACK_OLD_NS } else if udp { SLACK_UDP_NS } else { SLACK_NS }
+    let silent = udp && since(now, p.moved) > std.num.max(p.each * 2, SLACK_NS)
+    let slack = if !p.prompt { SLACK_OLD_NS } else if silent { SLACK_LOST_NS } else { SLACK_NS }
     p.waiting.len() <= (p.best + slack) / std.num.max(p.each, 1_000_000)
 }
 

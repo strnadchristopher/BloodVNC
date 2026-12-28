@@ -369,7 +369,8 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
         }
         // Wait here, before the capture, so the picture that follows is a new one.
         let udp_now = on_udp(l)
-        let ready = l.pace.with { mut p => pace_ready(p, udp_now) }
+        let at = now_ns()
+        let ready = l.pace.with { mut p => pace_ready(p, udp_now, at) }
         if !ready { pause(1_000)?; continue }
         let info = Frame {}
         let n = Native.stream_next(handle[0], 100, mut info, mut buf.items.slice_mut(FRAME_HEADER, size))

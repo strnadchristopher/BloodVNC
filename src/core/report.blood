@@ -1,0 +1,66 @@
+/// Delay measurements of one viewing window, saved as `latency.txt` in the data folder. It names no computer.
+namespace bloodvnc.core
+
+pub const VERSION: str = "0.0.4"
+
+const REPORT_MS: u64 = 20_000
+const REPORT_LINES: u64 = 300
+
+/// How often each delay occurred, by the millisecond. The last place also holds everything longer.
+pub struct Tally { priv counts: Vec<u64>, priv total: u64, priv worst: u64 }
+
+pub fn tally() -> Tally { Tally { counts: Vec.filled<u64>(REPORT_MS + 1, 0), total: 0, worst: 0 } }
+
+pub fn tally_add(mut t: Tally, ns: u64) {
+    t.counts[std.num.min(ns / 1_000_000, REPORT_MS)] += 1
+    t.total += 1
+    t.worst = std.num.max(t.worst, ns / 1_000_000)
+}
+
+/// The median and the worst, in ms.
+pub fn tally_read(t: Tally) -> (u64, u64) {
+    let seen: u64 = 0
+    for i in 0..t.counts.len() {
+        seen += t.counts[i]
+        if t.total > 0 && seen * 2 >= t.total { return (i, t.worst) }
+    }
+    (0, t.worst)
+}
+
+pub struct Report { pictures: std.sync.Mutex<Tally>, control: std.sync.Mutex<Tally>, priv lines: std.sync.Mutex<Vec<str>> }
+
+pub fn report_new() -> Report {
+    Report { pictures: std.sync.Mutex.new(tally()), control: std.sync.Mutex.new(tally()), lines: std.sync.Mutex.new<Vec<str>>([]) }
+}
+
+pub fn report_drop(move r: Report) {
+    let Report { pictures, control, lines } = move r
+    let _ = std.sync.Mutex.into_inner(move pictures)
+    let _ = std.sync.Mutex.into_inner(move control)
+    let _ = std.sync.Mutex.into_inner(move lines)
+}
+
+pub fn report_line(r: Report, line: str) {
+    r.lines.with { mut l =>
+        l.push(line.clone())
+        if l.len() > REPORT_LINES { let _ = try { let _ = l.remove(0)?; true } catch { _ => false } }
+    }
+}
+
+pub fn report_save(r: Report, dir: str) needs { std.sys.Fs } {
+    let (typical, worst) = r.pictures.with { mut t => tally_read(t) }
+    let (reply, slowest) = r.control.with { mut t => tally_read(t) }
+    let b = std.bytes.Bytes.new()
+    b.push_str("BloodVNC $VERSION delay report\n")
+    b.push_str("Picture behind the other computer: typical $typical ms, worst $worst ms\n")
+    b.push_str("Mouse and key round trip: typical $reply ms, worst $slowest ms\n\nThe last seconds, one line each:\n")
+    r.lines.with { mut l => for x in l { b.push_str(x) } }
+    try { std.sys.Fs.write("$dir/latency.txt", std.bytes.of_str(b.into_str_lossy()))? } catch { _ => {} }
+}
+
+test "the report gives the median and the worst" {
+    let t = tally()
+    assert tally_read(t) == (0, 0)
+    for ms in [5u64, 7, 9, 11, 90_000] { tally_add(mut t, ms * 1_000_000) }
+    assert tally_read(t) == (9, 90_000)
+}

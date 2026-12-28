@@ -18,7 +18,7 @@ priv fn run_pace(cost: u64, trip: u64, every: u64) -> (u64, u64) {
             for i in 0..shown { if ends[i] + trip <= t { told = i + 1 } }
             pace_shown(mut p, told, every == 1, t * MS)
         }
-        if t % 7 == 0 && pace_ready(p, false) {
+        if t % 7 == 0 && pace_ready(p, true, t * MS) {
             let begin = if ends.len() == 0 { t + trip } else { std.num.max(t + trip, ends[ends.len() - 1]) }
             ends.push(begin + cost)
             queue.push(t)
@@ -55,11 +55,11 @@ test "a fresh start goes out at once, but only one picture" {
     let p = pace()
     pace_sent(mut p, 1, 10 * MS)
     pace_shown(mut p, 0, true, 11 * MS)
-    assert !pace_ready(p, false)
+    assert !pace_ready(p, true, 12 * MS)
     pace_force(mut p)
-    assert pace_ready(p, false)
+    assert pace_ready(p, true, 12 * MS)
     pace_sent(mut p, 2, 500 * MS)
-    assert !pace_ready(p, false)
+    assert !pace_ready(p, false, 501 * MS)
     assert pace_busy(p, 2_000 * MS)
     assert !pace_busy(p, 3_100 * MS)
 }

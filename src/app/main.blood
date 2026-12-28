@@ -1,8 +1,7 @@
 /// Picks a role from the command line.
 namespace bloodvnc
 
-const USAGE: str = "BloodVNC 0.0.3
-
+const USAGE: str = "
   bloodvnc host                         share this computer
   bloodvnc code                         make a two-minute pairing code for this computer
   bloodvnc pair ADDRESS CODE            pair with another computer
@@ -80,7 +79,7 @@ priv fn explain(e: bloodvnc.core.ViewError) -> Problem needs { bloodvnc.core.Nat
 }
 
 priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, bloodvnc.core.Sodium, bloodvnc.core.Native } fails { Problem } {
-    if args.len() == 0 { say(USAGE); return }
+    if args.len() == 0 { say("BloodVNC ${bloodvnc.core.VERSION}\n$USAGE"); return }
     if bloodvnc.core.Sodium.init() < 0 || bloodvnc.core.Native.runtime() != 1 { fail Problem { text: "Couldn't start the crypto library" } }
     let dir = try { bloodvnc.core.data_dir()? } catch { _ => fail Problem { text: "Couldn't open the BloodVNC data folder" } }
     match args[0] {

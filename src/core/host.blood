@@ -92,7 +92,7 @@ pub fn host_serve(g: Gate, dir: str, secret: [u8], at: std.sys.SocketAddr) needs
     }
 }
 
-priv fn accept_loop(g: Gate, dir: str, secret: [u8], listener: std.os.Fd, udp: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } {
+priv fn accept_loop(g: Gate, dir: str, secret: [u8], listener: std.os.Fd, udp: std.os.Fd) needs { std.sys.Stdio, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } {
     loop {
         let fd = try { std.sys.Net.accept(listener)? } catch { _ => { try { pause(50_000)? } catch { _ => return }; continue } }
         defer shut(move fd)
@@ -117,11 +117,13 @@ priv fn peer_ip(fd: std.os.Fd) -> Option<Vec<u8>> needs { std.os.Libc } {
     .Some(v)
 }
 
-priv fn pair_host(dir: str, fd: std.os.Fd, mut o: Opened, share: [u8]) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, Sodium } fails { LinkError } {
+priv fn pair_host(dir: str, fd: std.os.Fd, mut o: Opened, share: [u8]) needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Clock, Sodium } fails { LinkError } {
     let .Some(code) = pairing_take(dir) else {
         link_send(fd, mut o.tx, MSG_DENIED, b"No pairing code is open")?
         fail .BadPeer
     }
+    // Used up, right or wrong. The app window shows a fresh one.
+    try { std.sys.Stdio.write_out("Code used\n")? } catch { _ => {} }
     let p = try { pairing_start(code, o.binding)? } catch { _ => fail .Protocol }
     let tags = try { pairing_tags(p, share, false)? } catch { _ => fail .BadPeer }
     link_send(fd, mut o.tx, MSG_PAIR_SHARE, p.share)?
@@ -134,9 +136,20 @@ priv fn pair_host(dir: str, fd: std.os.Fd, mut o: Opened, share: [u8]) needs { s
     link_send(fd, mut o.tx, MSG_PAIR_TAG, tags.host)?
 }
 
-priv fn admit(dir: str, secret: [u8], fd: std.os.Fd) -> Opened needs { std.sys.Net, std.sys.Fs, std.sys.Clock, Sodium } fails { LinkError } {
+priv fn first_words(secret: [u8], fd: std.os.Fd) -> (Opened, Msg) needs { std.sys.Net, Sodium } fails { LinkError } {
     let o = link_open(fd, false, secret)?
     let m = link_recv(fd, mut o.rx, RECORD_SMALL)?
+    (move o, move m)
+}
+
+/// Strangers get five seconds to say something. Pairing gets longer, because saving a key can wait on a busy disk.
+priv fn admit(dir: str, secret: [u8], fd: std.os.Fd) -> Opened needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium } fails { LinkError } {
+    let (o, m) = try { with_timeout(std.time.seconds(5)) { first_words(secret, fd)? } } catch {
+        std.tasks.Timeout { .. } => fail .Closed,
+        LinkError.BadPeer => fail .BadPeer,
+        LinkError.Closed => fail .Closed,
+        _ => fail .Protocol,
+    }
     if m.kind == MSG_PAIR_SHARE {
         pair_host(dir, fd, mut o, m.body)?
         m = link_recv(fd, mut o.rx, RECORD_SMALL)?
@@ -158,8 +171,8 @@ priv fn session_list() -> Vec<u8> needs { Native } {
     b
 }
 
-priv fn serve(g: Gate, dir: str, secret: [u8], fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
-    let o = try { with_timeout(std.time.seconds(5)) { admit(dir, secret, fd)? } } catch {
+priv fn serve(g: Gate, dir: str, secret: [u8], fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    let o = try { with_timeout(std.time.seconds(20)) { admit(dir, secret, fd)? } } catch {
         std.tasks.Timeout { .. } => fail .Closed,
         LinkError.BadPeer => fail .BadPeer,
         LinkError.Closed => fail .Closed,
@@ -196,7 +209,7 @@ priv fn claim(g: Gate, session: u64, peer: [u8]) -> bool needs { std.tasks.Tasks
     false
 }
 
-priv fn watch(g: Gate, dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cfg: StreamConfig, move o: Opened) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+priv fn watch(g: Gate, dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cfg: StreamConfig, move o: Opened) needs { std.sys.Stdio, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     let Opened { tx, rx, udp_send, udp_recv, peer, .. } = move o
     let l = Live {
         tx: std.sync.Mutex.new(move tx), wanted: std.sync.Mutex.new<Vec<StreamConfig>>([cfg]), peer: std.sync.Mutex.new<Vec<std.sys.SocketAddr>>([]),
@@ -209,7 +222,11 @@ priv fn watch(g: Gate, dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cf
     let who = "Someone"
     for k in known(dir, "devices") { if k.key == peer { who = k.name.clone() } }
     let _ = Native.presence(std.bytes.of_str(who))
-    defer { let _ = Native.presence(b"") }
+    try { std.sys.Stdio.write_out("Connected $who\n")? } catch { _ => {} }
+    defer {
+        let _ = Native.presence(b"")
+        try { std.sys.Stdio.write_out("Disconnected\n")? } catch { _ => {} }
+    }
     let _ = all {
         host_control(l, fd, rx_copy(rx))?,
         host_video(l, fd, udp)?,

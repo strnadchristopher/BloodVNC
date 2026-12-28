@@ -1,0 +1,76 @@
+/// Text in, facts out: typed addresses, session lists and exit codes.
+namespace bloodvnc.window
+
+@derive(Eq, Show)
+pub struct Place { pub host: str, pub port: str }
+
+/// Accepts a name, an IPv4 address or a URL, with or without a port.
+pub fn place(typed: str) -> Option<Place> {
+    let rest = "${typed.trim()}"
+    if std.text.contains(rest, "://") {
+        let at = try { std.text.find(rest, "://")? } catch { _ => return .None }
+        rest = rest[at + 3..rest.len()]
+    }
+    if std.text.contains(rest, "/") {
+        let at = try { std.text.find(rest, "/")? } catch { _ => return .None }
+        rest = rest[0..at]
+    }
+    let port: str = ""
+    if std.text.contains(rest, ":") {
+        let at = try { std.text.find(rest, ":")? } catch { _ => return .None }
+        port = rest[at + 1..rest.len()]
+        rest = rest[0..at]
+        let n = try { std.num.parse_u64(port)? } catch { _ => return .None }
+        if n == 0 || n > 65535 { return .None }
+    }
+    if rest.len() == 0 || rest.len() > 253 || rest.byte(0) == '-' { return .None }
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'
+        if !ok { return .None }
+    }
+    .Some(Place { host: rest.clone(), port: port.clone() })
+}
+
+/// The exit statuses `bloodvnc` promises. `None` means it asked for pairing.
+pub fn trouble_of(code: u8) -> Option<bloodvnc.ui.Trouble> {
+    match code {
+        10 => .Some(.Unreachable),
+        11 | 12 => .None,
+        13 => .Some(.WrongCode),
+        _ => .Some(.Dropped),
+    }
+}
+
+/// Reads `bv_host_sessions` JSON.
+pub fn sessions(text: [u8]) -> bloodvnc.ui.Net fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    let state: bloodvnc.ui.Session = match c.str_or("state", "ready")? {
+        "locked" => .Locked,
+        "login" => .Login,
+        "asleep" => .Asleep,
+        _ => .Ready,
+    }
+    let monitors: Vec<bloodvnc.ui.Monitor> = []
+    let workspaces: Vec<bloodvnc.ui.Workspace> = []
+    if c.opt_field("monitors")? is .Some(list) {
+        let at = list
+        while at.next_elem()? is .Some(m) {
+            monitors.push(bloodvnc.ui.Monitor {
+                id: m.i64_or("id", 0)?, name: m.str_or("name", "")?
+                x: m.f64_or("x", 0.0)?.to_f32(), y: m.f64_or("y", 0.0)?.to_f32()
+                width: m.f64_or("width", 0.0)?.to_f32(), height: m.f64_or("height", 0.0)?.to_f32()
+            })
+        }
+    }
+    if c.opt_field("workspaces")? is .Some(list) {
+        let at = list
+        while at.next_elem()? is .Some(w) {
+            workspaces.push(bloodvnc.ui.Workspace {
+                id: w.i64_or("id", 0)?, name: w.str_or("name", "")?, monitor: w.i64_or("monitor", 0)?
+                visible: w.bool_or("visible", false)?, title: w.str_or("title", "")?
+            })
+        }
+    }
+    .Sessions { state, monitors, workspaces }
+}

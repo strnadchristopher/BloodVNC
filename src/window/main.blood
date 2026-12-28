@@ -1,0 +1,270 @@
+/// Connects the window to `bloodvnc`, one child process per job.
+namespace bloodvnc.window
+
+const SECOND: u64 = 1_000_000_000
+/// Codes last two minutes. Show a new one just before that.
+const CODE_LIFE: u64 = 115 * SECOND
+
+@derive(Copy, Eq)
+priv enum Ask { List, Pair }
+
+priv linear struct Job { child: std.sys.IoChild, out: std.bytes.Bytes }
+
+priv linear struct Crew {
+    tool: str
+    place: Place
+    ask: Option<Job>
+    asked: Ask
+    host: Option<Job>
+    view: Option<Job>
+    code_at: u64
+}
+
+priv fn start(tool: str, args: [str], own: bool) -> Option<Job> needs { std.sys.Process } {
+    let cmd = std.sys.command(tool)
+    for a in args { cmd.args.push(a.clone()) }
+    let o = std.sys.SpawnOptions.piped()
+    o.stdin = .Null
+    o.stderr = .Null
+    if own { o.stdout = .Null; o.detached = true }
+    try { .Some(Job { child: std.sys.spawn_io(cmd, o)?, out: std.bytes.Bytes.new() }) } catch { _ => .None }
+}
+
+priv fn stop(move j: Option<Job>) needs { std.sys.Process } {
+    match move j {
+        .Some(job) => { let Job { child, .. } = move job; child.abort() }
+        .None => {}
+    }
+}
+
+/// Collects output. Returns the exit status once the child has gone.
+priv fn check(mut slot: Option<Job>) -> Option<u8> needs { std.sys.Process } {
+    let held = std.mem.replace(mut slot, Option<Job>.None)
+    match move held {
+        .Some(job) => {
+            let Job { child, out } = move job
+            let code = poll(mut child, mut out)
+            let empty = std.mem.replace(mut slot, Option<Job>.Some(Job { child: move child, out: move out }))
+            stop(move empty)
+            code
+        }
+        .None => .None
+    }
+}
+
+priv fn poll(mut child: std.sys.IoChild, mut out: std.bytes.Bytes) -> Option<u8> {
+    try { let _ = child.read_stdout_within(mut out, 0)? } catch { _ => {} }
+    let done = try { child.try_wait()? } catch { _ => return .Some(1) }
+    let .Some(e) = done else { return .None }
+    loop {
+        let n = try { child.read_stdout_within(mut out, 0)? } catch { _ => 0 }
+        if n == 0 { break }
+    }
+    .Some(match e { .Code { code } => code, _ => 1 })
+}
+
+/// Takes what a child has said so far.
+priv fn said(mut slot: Option<Job>) -> std.bytes.Bytes needs { std.sys.Process } {
+    let held = std.mem.replace(mut slot, Option<Job>.None)
+    match move held {
+        .Some(job) => {
+            let Job { child, out } = move job
+            let empty = std.mem.replace(mut slot, Option<Job>.Some(Job { child: move child, out: std.bytes.Bytes.new() }))
+            stop(move empty)
+            out
+        }
+        .None => std.bytes.Bytes.new()
+    }
+}
+
+priv fn with_port(mut a: Vec<str>, p: Place) {
+    if p.port != "" { a.push("--port"); a.push(p.port.clone()) }
+}
+
+/// Runs a quick local command and returns its lines.
+priv fn lines(tool: str, arg: str) -> Vec<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(tool)
+    cmd.args.push(arg.clone())
+    cmd.timeout_ns = 5 * SECOND
+    let got = try { std.sys.Process.run(cmd)? } catch { _ => return [] }
+    let out: Vec<str> = []
+    for l in got.stdout.split("\n") {
+        let t = l.trim()
+        if t.len() > 0 { out.push(t) }
+    }
+    out
+}
+
+priv fn recents(mut s: bloodvnc.ui.State, tool: str) needs { std.sys.Process } {
+    let machines: Vec<bloodvnc.ui.Machine> = []
+    for n in lines(tool, "hosts") { machines.push(bloodvnc.ui.Machine { name: n.clone(), address: n.clone() }) }
+    bloodvnc.ui.update(mut s, .Net(.Recents { machines }))
+}
+
+priv fn ask(mut c: Crew, kind: Ask, move args: Vec<str>) needs { std.sys.Process } {
+    stop(std.mem.replace(mut c.ask, start(c.tool, args, false)))
+    c.asked = kind
+}
+
+priv fn list(mut c: Crew) needs { std.sys.Process } {
+    let a: Vec<str> = ["list", c.place.host.clone()]
+    with_port(mut a, c.place)
+    ask(mut c, .List, move a)
+}
+
+priv fn share_facts(mut s: bloodvnc.ui.State, mut c: Crew) needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    let addresses: Vec<str> = []
+    try { addresses.push(std.sys.Env.hostname()?) } catch { _ => {} }
+    let found = try { std.sys.Net.local_addrs()? } catch { _ => [] }
+    for a in found {
+        let o = a.octets()
+        if o[0] == 127 || (o[0] == 172 && o[1] >= 16 && o[1] < 32) { continue }
+        if addresses.len() < 3 { addresses.push(a.text()) }
+    }
+    let code = lines(c.tool, "code")
+    c.code_at = std.sys.Clock.now()
+    bloodvnc.ui.update(mut s, .Net(.Sharing { on: true, addresses, code: if code.len() > 0 { code[0].clone() } else { "" } }))
+}
+
+priv fn serve(mut s: bloodvnc.ui.State, mut c: Crew, on: bool) needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    stop(std.mem.replace(mut c.host, if on { start(c.tool, ["host"], false) } else { Option<Job>.None }))
+    bloodvnc.ui.update(mut s, .Net(.Peers { peers: [] }))
+    if !on { bloodvnc.ui.update(mut s, .Net(.Sharing { on: false, addresses: [], code: "" })) }
+    else if c.host is .None { bloodvnc.ui.update(mut s, .Net(.Failed { why: .ShareFailed })) }
+}
+
+/// Does what the person asked for. Returns whether anything on screen may have changed.
+priv fn work(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    let todo = std.mem.replace(mut s.out, [])
+    let changed = todo.len() > 0
+    for r in todo {
+        match r {
+            .Connect { address } => match place(address) {
+                .Some(p) => { c.place = p; list(mut c) }
+                .None => bloodvnc.ui.update(mut s, .Net(.Failed { why: .BadAddress }))
+            }
+            .Pair { code } => {
+                let a: Vec<str> = ["pair", c.place.host.clone(), code.clone()]
+                with_port(mut a, c.place)
+                ask(mut c, .Pair, move a)
+            }
+            .Cancel => stop(std.mem.replace(mut c.ask, Option<Job>.None))
+            .Open { target } => {
+                let a: Vec<str> = ["view", c.place.host.clone()]
+                match target {
+                    .Monitor(id) => { a.push("--monitor"); a.push("$id") }
+                    // Its own size here, and the other computer's screens stay as they are.
+                    .Workspace(id) => { a.push("--workspace"); a.push("$id"); a.push("--match"); a.push("--detached") }
+                    .Desktop | .Login => {}
+                }
+                with_port(mut a, c.place)
+                stop(std.mem.replace(mut c.view, start(c.tool, a, true)))
+            }
+            .Disconnect => { stop(std.mem.replace(mut c.view, Option<Job>.None)); stop(std.mem.replace(mut c.ask, Option<Job>.None)) }
+            .Share { on } => serve(mut s, mut c, on)
+            .Kick { .. } => serve(mut s, mut c, true)
+        }
+    }
+    let heard = hear_ask(mut s, mut c)
+    let served = hear_host(mut s, mut c)
+    let viewed = hear_view(mut s, mut c)
+    changed || heard || served || viewed
+}
+
+priv fn hear_ask(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process } {
+    let .Some(code) = check(mut c.ask) else { return false }
+    let text = said(mut c.ask)
+    stop(std.mem.replace(mut c.ask, Option<Job>.None))
+    if code != 0 {
+        bloodvnc.ui.update(mut s, .Net(match trouble_of(code) {
+            .Some(why) => .Failed { why },
+            .None => .NeedCode { name: c.place.host.clone() },
+        }))
+        return true
+    }
+    if c.asked is .Pair { recents(mut s, c.tool); list(mut c); return true }
+    let news = try { sessions(text)? } catch { _ => bloodvnc.ui.Net.Failed { why: .Dropped } }
+    if news is .Sessions { .. } { bloodvnc.ui.update(mut s, .Net(.Connected { name: c.place.host.clone() })) }
+    bloodvnc.ui.update(mut s, .Net(move news))
+    true
+}
+
+priv fn hear_host(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    if check(mut c.host) is .Some(_) {
+        serve(mut s, mut c, false)
+        bloodvnc.ui.update(mut s, .Net(.Failed { why: .ShareFailed }))
+        return true
+    }
+    let news = said(mut c.host).into_str_lossy()
+    let changed = false
+    for line in news.split("\n") {
+        if std.text.starts_with(line, "Connected ") {
+            bloodvnc.ui.update(mut s, .Net(.Peers { peers: [bloodvnc.ui.Peer { id: 1, name: line[10..line.len()].clone() }] }))
+            changed = true
+        }
+        if line == "Disconnected" { bloodvnc.ui.update(mut s, .Net(.Peers { peers: [] })); changed = true }
+        if line == "Code used" || std.text.starts_with(line, "Sharing on port") { share_facts(mut s, mut c); changed = true }
+    }
+    if s.sharing && std.sys.Clock.now() - c.code_at > CODE_LIFE { share_facts(mut s, mut c); changed = true }
+    changed
+}
+
+priv fn hear_view(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process } {
+    let .Some(code) = check(mut c.view) else { return false }
+    stop(std.mem.replace(mut c.view, Option<Job>.None))
+    if code != 0 { bloodvnc.ui.update(mut s, .Net(.Failed { why: trouble_of(code) ?? .Dropped })) }
+    true
+}
+
+priv fn tool_path() -> str needs { std.sys.Process } {
+    let name = if std.os.target() is .Windows { "bloodvnc.exe" } else { "bloodvnc" }
+    let own = try { std.sys.Process.self_path()? } catch { _ => return name }
+    let cut = try { std.text.rfind(own, if std.os.target() is .Windows { "\\" } else { "/" })? } catch { _ => return name }
+    "${own[0..cut + 1]}$name"
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
+    let s = bloodvnc.ui.State {}
+    let c = Crew { tool: tool_path(), place: Place { host: "", port: "" }, ask: .None, asked: .List, host: .None, view: .None, code_at: 0 }
+    defer {
+        let Crew { ask, host, view, .. } = move c
+        stop(move ask)
+        stop(move host)
+        // A remote screen that's open stays open.
+        match move view {
+            .Some(job) => { let Job { child, .. } = move job; match child.detach() { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child, .. } = move error; child.abort() } } }
+            .None => {}
+        }
+    }
+    recents(mut s, c.tool)
+    let seen = s.screen
+    let fresh = true
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open<ui.app.Main, bloodvnc.ui.Msg>()
+        defer r.close()
+        while r.next(
+            mut s,
+            { _s, mut sh => sh.window(ui.app.MAIN, "BloodVNC", 420.0, 640.0) },
+            { _w, s, mut v => bloodvnc.ui.draw(s, mut v) },
+            { mut s, move m, mut _c => bloodvnc.ui.update(mut s, move m) },
+        ) {
+            if !r.is_open(ui.app.MAIN) { return 2 }
+            // Looked at twice a turn: a quick failure can leave a screen and come back to it.
+            if s.screen != seen { fresh = true; seen = s.screen }
+            let news = work(mut s, mut c)
+            if s.screen != seen { fresh = true; seen = s.screen }
+            if news { r.invalidate_all() }
+            // The field has to be on screen before it can take the keyboard.
+            if fresh && !news {
+                let _ = r.send(mut s, ui.app.MAIN, .Settled, { mut s, move m, mut c =>
+                    bloodvnc.ui.update(mut s, move m)
+                    c.focus(bloodvnc.ui.typing_place(s))
+                })
+                fresh = false
+            }
+            // Waiting costs nothing on screen: a check that finds no news draws nothing.
+            r.set_idle_wait_ms(if s.out.len() > 0 || news || fresh { 0 } else if c.ask is .Some(_) { 30 } else if c.host is .Some(_) || c.view is .Some(_) { 250 } else { 60_000 })
+        }
+        0
+    }
+}

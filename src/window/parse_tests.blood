@@ -1,0 +1,24 @@
+namespace bloodvnc.window
+
+test "addresses, names and URLs" {
+    assert place(" studio ") == .Some(Place { host: "studio", port: "" })
+    assert place("192.0.2.4:5000") == .Some(Place { host: "192.0.2.4", port: "5000" })
+    assert place("https://studio.example/desk") == .Some(Place { host: "studio.example", port: "" })
+    assert place("--full") == .None
+    assert place("a b") == .None
+    assert place("studio:0") == .None
+    assert place("") == .None
+}
+
+test "a session list keeps offsets and hidden workspaces" {
+    let text = "{\"backend\":\"x\",\"state\":\"locked\",\"monitors\":[{\"id\":1,\"name\":\"A\",\"x\":-1440,\"y\":20,\"width\":1440,\"height\":2560,\"scale\":1.0}],\"workspaces\":[{\"id\":5,\"name\":\"5\",\"monitor\":1,\"visible\":false,\"windows\":2,\"title\":\"Editor\"}]}"
+    let got = try { sessions(std.bytes.of_str(text))? } catch { _ => { assert false; return } }
+    match got {
+        .Sessions { state, monitors, workspaces } => {
+            assert state is .Locked
+            assert monitors[0].x == -1440.0 && monitors[0].height == 2560.0
+            assert workspaces[0].id == 5 && !workspaces[0].visible && workspaces[0].title == "Editor"
+        }
+        _ => assert false
+    }
+}

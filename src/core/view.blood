@@ -41,13 +41,24 @@ priv struct Seen {
     out: std.sync.Mutex<PacketSender>
 }
 
+/// An address or a name, as something to connect to. IPv4 first: the video socket is IPv4.
+priv fn locate(address: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dns } fails { ViewError } {
+    try { return std.sys.SocketAddr.parse_ip(address, port)? } catch { _ => {} }
+    let found = try { std.sys.Dns.resolve(address)? } catch { _ => fail .Unreachable }
+    for a in found {
+        if std.text.contains(a, ":") { continue }
+        try { return std.sys.SocketAddr.parse_ip(a, port)? } catch { _ => {} }
+    }
+    fail .Unreachable
+}
+
 /// Connects, proves who both ends are, pairs if `code` is set, and returns the session list.
-pub fn join(dir: str, o: ViewOptions) -> Joined needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium } fails { ViewError } {
+pub fn join(dir: str, o: ViewOptions) -> Joined needs { std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium } fails { ViewError } {
     let secret = try { device_key(dir)? } catch { _ => fail .Lost }
-    let at = try { std.sys.SocketAddr.parse_ip(o.address, o.port)? } catch { _ => fail .Unreachable }
+    let at = try { locate(o.address, o.port)? } catch { _ => fail .Unreachable }
     let fd = try { std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))? } catch { _ => fail .Unreachable }
     errdefer shut(move fd)
-    let (opened, session, sessions) = try { with_timeout(std.time.seconds(10)) { greet(dir, o, secret, fd)? } } catch {
+    let (opened, session, sessions) = try { with_timeout(std.time.seconds(20)) { greet(dir, o, secret, fd)? } } catch {
         std.tasks.Timeout { .. } => fail .Unreachable,
         ViewError.HostChanged => fail .HostChanged,
         ViewError.NotPaired => fail .NotPaired,
@@ -101,7 +112,7 @@ priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened,
 }
 
 /// Shows the remote screen until the window closes. Call it on the main thread.
-pub fn view_run(dir: str, o: ViewOptions) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
+pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let cfg = o.config
     cfg.codecs = Native.view_codecs().to_u32()
     let Joined { fd, opened, session, .. } = join(dir, o)?
@@ -136,7 +147,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.os.Libc, std.sys.Net, std.
         let _ = std.sync.Mutex.into_inner(move frames_in)
         let _ = std.sync.Mutex.into_inner(move out)
     }
-    let at = try { std.sys.SocketAddr.parse_ip(o.address, o.port)? } catch { _ => fail .Lost }
+    let at = try { locate(o.address, o.port)? } catch { _ => fail .Lost }
     let closed = scope {
         let net = fork {
             try {

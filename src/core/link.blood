@@ -19,7 +19,10 @@ pub struct Opened { tx: LinkTx, rx: LinkRx, udp_send: Vec<u8>, udp_recv: Vec<u8>
 pub struct Msg { kind: u8, body: Vec<u8> }
 
 priv fn fill(fd: std.os.Fd, mut buf: std.bytes.Bytes, want: u64) needs { std.sys.Net } fails { LinkError } {
+    // A read that never has to wait doesn't notice that the session has ended. A peer that keeps sending would hold it open.
+    if std.tasks.scope_cancelled() { fail .Closed }
     while buf.len() < want {
+        if std.tasks.scope_cancelled() { fail .Closed }
         let n = try { std.sys.Net.recv_upto(fd, mut buf, std.num.max(want - buf.len(), 65536))? } catch { std.sys.IoError { .. } => fail .Closed }
         if n == 0 { fail .Closed }
     }

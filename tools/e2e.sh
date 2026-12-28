@@ -69,4 +69,13 @@ c=$(code)
 out=$(viewer pair 127.0.0.1 "$c")
 if [[ $out == *Paired* ]] || ! kill -0 "$host" || [[ $(ss -tln) != *":$port "* ]]; then echo "FAIL  rate limit: $out"; failed=1; else echo "ok    five failures block even the right code: $out"; fi
 if out=$(MAX_MS=500 PORT=$((port + 20)) tools/slow-viewer.sh tcp 12); then echo "ok    a slow viewer on TCP stays under half a second behind"; else echo "FAIL  slow viewer on TCP: $out"; failed=1; fi
+# Removing a device must close its session while its viewer is still talking, and let the next one in.
+stop; start; gone=0
+for _ in 1 2 3 4; do
+  viewer pair 127.0.0.1 "$(code)" >/dev/null
+  BV_STUB_FRAMES=100000 LIMIT=10 viewer view 127.0.0.1 >"$dir/removed.log" & again=$!
+  sleep 2; BLOODVNC_DATA=$dir/h "$bin" remove-device "$(BLOODVNC_DATA=$dir/h "$bin" devices | cut -c1-64)" >/dev/null
+  wait $again; [[ $? == 12 ]] && gone=$((gone + 1))
+done
+if ((gone == 4)); then echo "ok    a removed device is sent away while it is viewing"; else echo "FAIL  removed device: $gone of 4 were sent away"; cat "$dir/removed.log"; failed=1; fi
 cat "$dir/host.log"; exit $failed

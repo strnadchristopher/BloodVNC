@@ -1,7 +1,7 @@
 /// Picks a role from the command line.
 namespace bloodvnc
 
-const USAGE: str = "BloodVNC 0.0.2
+const USAGE: str = "BloodVNC 0.0.3
 
   bloodvnc host                         share this computer
   bloodvnc code                         make a two-minute pairing code for this computer

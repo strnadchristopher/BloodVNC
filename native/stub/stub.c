@@ -10,6 +10,8 @@ static _Atomic uint64_t made, shown, bad, keys;
 static _Atomic int started;
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
 static void nap(uint32_t ms) { struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 }; nanosleep(&t, 0); }
+/* A test can slow the viewer (BV_STUB_DECODE_MS) or speed up the host (BV_STUB_GAP_MS). */
+static uint32_t knob(const char *name, uint32_t normal) { const char *v = getenv(name); return v ? (uint32_t)strtoul(v, 0, 10) : normal; }
 static int32_t text(const char *s, uint8_t *b, size_t cap) { size_t n = strlen(s); if (n > cap) return BV_E_SPACE; memcpy(b, s, n); return (int32_t)n; }
 int32_t bv_abi_version(void) { return BV_ABI_VERSION; }
 int32_t bv_last_error(uint8_t *b, size_t cap) { return text("stub", b, cap); }
@@ -24,7 +26,8 @@ int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { if (!c->c
 int32_t bv_host_stream_next(uint64_t s, uint32_t ms, bv_frame *f, uint8_t *b, size_t cap) {
   if (!started) return BV_E_GONE;
   if (cap < FRAME_BYTES) return BV_E_SPACE;
-  nap(ms < 16 ? ms : 16);
+  uint32_t gap = knob("BV_STUB_GAP_MS", 16);
+  nap(ms < gap ? ms : gap);
   memset(f, 0, sizeof *f);
   f->id = ++made; f->capture_ns = now(); f->width = 640; f->height = 360; f->codec = BV_CODEC_H264;
   uint64_t again = atomic_exchange(&good, UINT64_MAX);
@@ -48,6 +51,7 @@ int32_t bv_clipboard_set(const uint8_t *t, size_t n) { return 0; }
 int32_t bv_view_codecs(void) { return BV_CODEC_H264; }
 int32_t bv_view_open(const bv_view_config *c, const uint8_t *t, size_t n, uint64_t *v) { *v = 9; return 0; }
 int32_t bv_view_submit(uint64_t v, const bv_frame *f, const uint8_t *d, size_t n) {
+  nap(knob("BV_STUB_DECODE_MS", 0));
   if (n != FRAME_BYTES || d[0] != (f->id & 255) || d[n - 1] != (f->id & 255)) bad++;
   shown = f->id; return 0;
 }

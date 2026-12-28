@@ -275,8 +275,9 @@ priv fn ask(s: Seen, fd: std.os.Fd, good: u64) needs { std.sys.Net, std.sys.Cloc
 /// Takes a datagram, or a whole picture when `tcp` holds its epoch, and shows what is ready.
 /// One lock over both keeps pictures in order and hides half-done steps from the repair loop.
 priv fn receive(s: Seen, fd: std.os.Fd, window: u64, data: [u8], tcp: Option<u32>) needs { std.sys.Net, std.sys.Clock, Sodium, Native } fails { LinkError } {
-    let broken = s.frames_in.with { mut a =>
+    let (broken, fresh) = s.frames_in.with { mut a =>
         let bad = false
+        let fresh = false
         let now = now_ns()
         let ready = if tcp is .Some(epoch) { accept_whole(mut a, epoch, data, now); true } else { accept_piece(mut a, data, now) }
         if ready { s.slow.store(tcp is .Some(_), .Relaxed) }
@@ -286,10 +287,22 @@ priv fn receive(s: Seen, fd: std.os.Fd, window: u64, data: [u8], tcp: Option<u32
             s.epoch.store(current_epoch(a).to_u64(), .Release)
             s.last.store(f.id, .Release)
             count_frame(s, f, blob.len())
+            fresh = true
         }
-        bad
+        (bad, fresh)
     }
+    // The host waits for this before it sends much more.
+    if fresh { acknowledge(s, fd)? }
     if broken { ask(s, fd, 0)? }
+}
+
+/// Tells the host the newest picture shown. The last byte says this comes after every picture.
+priv fn acknowledge(s: Seen, fd: std.os.Fd) needs { std.sys.Net, Sodium } fails { LinkError } {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(s.epoch.load(.Acquire).to_u32())
+    b.push_u64_le(s.last.load(.Acquire))
+    b.push_byte(1)
+    tell(s, fd, MSG_ACK, b)?
 }
 
 priv fn count_frame(s: Seen, f: Frame, size: u64) needs { std.sys.Clock } {
@@ -390,10 +403,7 @@ priv fn view_beat(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr
         let last = s.last.load(.Acquire)
         // One repeat after the last picture is enough to show it arrived.
         if last != quiet || tick % 5 == 0 {
-            let b = std.bytes.Bytes.new()
-            b.push_u32_le(s.epoch.load(.Acquire).to_u32())
-            b.push_u64_le(last)
-            tell(s, fd, MSG_ACK, b)?
+            acknowledge(s, fd)?
             quiet = last
         }
         if tick % 5 == 0 {

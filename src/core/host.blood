@@ -36,6 +36,7 @@ priv struct Live {
     tcp_until: std.sync.Atomic<u64>
     out: std.sync.Mutex<PacketSender>
     recent: std.sync.Mutex<Vec<Kept>>
+    pace: std.sync.Mutex<Pace>
 }
 
 /// A sent picture, kept in case pieces of it are asked for again.
@@ -47,7 +48,8 @@ const UDP_STALL_NS: u64 = 1_500_000_000
 const TCP_SPELL_NS: u64 = 30_000_000_000
 
 priv fn live_drop(move l: Live) {
-    let Live { tx, wanted, peer, out, recent, .. } = move l
+    let Live { tx, wanted, peer, out, recent, pace, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move pace)
     let _ = std.sync.Mutex.into_inner(move out)
     let _ = std.sync.Mutex.into_inner(move recent)
     let _ = std.sync.Mutex.into_inner(move tx)
@@ -216,7 +218,7 @@ priv fn watch(g: Gate, dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cf
         alive: std.sync.Atomic.new(true), stream: std.sync.Atomic.new<u64>(0), epoch: std.sync.Atomic.new<u64>(0), sent: std.sync.Atomic.new<u64>(0),
         sent_at: std.sync.Atomic.new<u64>(0), recovered_at: std.sync.Atomic.new<u64>(0), heard_at: std.sync.Atomic.new<u64>(now_ns()),
         acked: std.sync.Atomic.new<u64>(0), acked_at: std.sync.Atomic.new<u64>(now_ns()), tcp_until: std.sync.Atomic.new<u64>(0),
-        out: std.sync.Mutex.new(packet_sender(session, move udp_send)), recent: std.sync.Mutex.new<Vec<Kept>>([]),
+        out: std.sync.Mutex.new(packet_sender(session, move udp_send)), recent: std.sync.Mutex.new<Vec<Kept>>([]), pace: std.sync.Mutex.new(pace()),
     }
     defer live_drop(move l)
     let who = "Someone"
@@ -261,14 +263,22 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
                 let r = std.bytes.Reader.new(m.body)
                 let epoch = r.u32_le() ?? 0
                 let id = r.u64_le() ?? 0
+                let prompt = (r.u8() ?? 0) == 1
                 // Zero comes from a viewer that has seen no picture yet. It needs the first one again.
                 if stream == 0 || (epoch != 0 && epoch.to_u64() != l.epoch.load(.Acquire)) { continue }
                 // An ack that stays behind means the last picture was lost and nothing followed it.
-                if m.kind == MSG_ACK { note_ack(l, id, now) }
-                let lost = m.kind == MSG_RECOVER || (id < l.sent.load(.Acquire) && since(now, l.sent_at.load(.Relaxed)) > 150_000_000)
+                if m.kind == MSG_ACK {
+                    l.pace.with { mut p => pace_shown(mut p, id, prompt, now) }
+                    note_ack(l, id, now)
+                }
+                let behind = id < l.sent.load(.Acquire) && since(now, l.sent_at.load(.Relaxed)) > 150_000_000
+                // Over TCP that only means the viewer is slow. A fresh start would slow it further.
+                let coming = behind && !on_udp(l) && l.pace.with { mut p => pace_busy(p, now) }
+                let lost = m.kind == MSG_RECOVER || (behind && !coming)
                 if lost && since(now, l.recovered_at.load(.Relaxed)) > 40_000_000 {
                     l.recovered_at.store(now, .Relaxed)
                     let _ = Native.stream_recover(stream, id)
+                    l.pace.with { mut p => pace_force(mut p) }
                 }
             }
             MSG_CLIPBOARD => { let _ = Native.clipboard_set(m.body) }
@@ -285,6 +295,8 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
     }
 }
 
+priv fn on_udp(l: Live) -> bool { l.peer.with { mut p => p.len() > 0 } }
+
 /// Notices when UDP has stopped getting through and moves video to TCP for a while.
 priv fn note_ack(l: Live, id: u64, now: u64) {
     if id != l.acked.load(.Relaxed) || id >= l.sent.load(.Acquire) {
@@ -292,8 +304,7 @@ priv fn note_ack(l: Live, id: u64, now: u64) {
         l.acked_at.store(now, .Relaxed)
         return
     }
-    let on_udp = l.peer.with { mut p => p.len() > 0 }
-    if !on_udp || since(now, l.acked_at.load(.Relaxed)) < UDP_STALL_NS { return }
+    if !on_udp(l) || since(now, l.acked_at.load(.Relaxed)) < UDP_STALL_NS { return }
     l.tcp_until.store(now + TCP_SPELL_NS, .Release)
     l.peer.with { mut p => p.clear() }
     l.acked_at.store(now, .Relaxed)
@@ -348,6 +359,7 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
             l.sent.store(0, .Release)
             l.acked.store(0, .Relaxed)
             l.acked_at.store(now_ns(), .Relaxed)
+            l.pace.with { mut p => p = pace() }
             let epoch = l.epoch.load(.Relaxed) + 1
             l.epoch.store(epoch, .Release)
             l.stream.store(handle[0], .Release)
@@ -355,6 +367,10 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
             say(l, fd, MSG_STARTED, b)?
             began = now_ns()
         }
+        // Wait here, before the capture, so the picture that follows is a new one.
+        let udp_now = on_udp(l)
+        let ready = l.pace.with { mut p => pace_ready(p, udp_now) }
+        if !ready { pause(1_000)?; continue }
         let info = Frame {}
         let n = Native.stream_next(handle[0], 100, mut info, mut buf.items.slice_mut(FRAME_HEADER, size))
         if n == 0 { continue }
@@ -377,6 +393,7 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
         if fragment_count(blob.len()) <= FRAG_MAX { keep(l, epoch, info.id, blob) }
         if to is .Some(addr) && fragment_count(blob.len()) <= FRAG_MAX {
             let count = fragment_count(blob.len())
+            l.pace.with { mut p => pace_sent(mut p, info.id, now_ns()) }
             for i in 0..count {
                 // A short rest between bursts, so a big picture doesn't overrun the receiver.
                 if i > 0 && i % 64 == 0 { pause(400)? }
@@ -388,6 +405,7 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
             let b = std.bytes.Bytes.with_capacity(blob.len() + 4)
             b.push_u32_le(epoch)
             b.push_bytes(blob)
+            l.pace.with { mut p => pace_sent(mut p, info.id, now_ns()) }
             say(l, fd, MSG_VIDEO, b)?
         } else {
             // Give UDP a moment. The missing acknowledgement brings this picture back.

@@ -1,0 +1,65 @@
+namespace bloodvnc.core
+
+const MS: u64 = 1_000_000
+
+/// Twenty seconds of a host that could send every 7 ms. The viewer needs `cost` ms for each picture, and the network
+/// `trip` ms each way. Returns the pictures shown, and the greatest age in ms after the first second.
+priv fn run_pace(cost: u64, trip: u64, every: u64) -> (u64, u64) {
+    let p = pace()
+    let queue: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let shown: u64 = 0
+    let worst: u64 = 0
+    for t in 1u64..20_000 {
+        while shown < ends.len() && ends[shown] <= t { shown += 1 }
+        // The news of a picture takes the trip back.
+        if t % every == 0 {
+            let told: u64 = 0
+            for i in 0..shown { if ends[i] + trip <= t { told = i + 1 } }
+            pace_shown(mut p, told, every == 1, t * MS)
+        }
+        if t % 7 == 0 && pace_ready(p, false) {
+            let begin = if ends.len() == 0 { t + trip } else { std.num.max(t + trip, ends[ends.len() - 1]) }
+            ends.push(begin + cost)
+            queue.push(t)
+            pace_sent(mut p, ends.len(), t * MS)
+            if t > 1_000 { worst = std.num.max(worst, begin + cost - t) }
+        }
+    }
+    (shown, worst)
+}
+
+test "a slow viewer holds the host back, and the delay stays bounded" {
+    for cost in [12u64, 25, 60] {
+        let (shown, worst) = run_pace(cost, 0, 1)
+        assert worst <= cost * 3 + 30
+        assert shown >= 20_000 / cost * 8 / 10
+    }
+}
+
+test "a quick viewer gets every picture, also over a long network" {
+    for trip in [0u64, 10, 40] {
+        let (shown, worst) = run_pace(3, trip, 1)
+        assert worst <= trip + 20
+        assert shown >= 20_000 / 7 * 9 / 10
+    }
+}
+
+test "an older viewer that acknowledges ten times a second stays bounded too" {
+    let (shown, worst) = run_pace(12, 0, 100)
+    assert worst <= 500
+    assert shown >= 600
+}
+
+test "a fresh start goes out at once, but only one picture" {
+    let p = pace()
+    pace_sent(mut p, 1, 10 * MS)
+    pace_shown(mut p, 0, true, 11 * MS)
+    assert !pace_ready(p, false)
+    pace_force(mut p)
+    assert pace_ready(p, false)
+    pace_sent(mut p, 2, 500 * MS)
+    assert !pace_ready(p, false)
+    assert pace_busy(p, 2_000 * MS)
+    assert !pace_busy(p, 3_100 * MS)
+}

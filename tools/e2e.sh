@@ -48,4 +48,5 @@ for _ in 1 2 3 4 5 6; do viewer pair 127.0.0.1 1 >/dev/null; done
 c=$(code)
 out=$(viewer pair 127.0.0.1 "$c")
 if [[ $out == *Paired* ]] || ! kill -0 "$host" || [[ $(ss -tln) != *":$port "* ]]; then echo "FAIL  rate limit: $out"; failed=1; else echo "ok    five failures block even the right code: $out"; fi
+if out=$(MAX_MS=500 PORT=$((port + 20)) tools/slow-viewer.sh tcp 12); then echo "ok    a slow viewer on TCP stays under half a second behind"; else echo "FAIL  slow viewer on TCP: $out"; failed=1; fi
 cat "$dir/host.log"; exit $failed

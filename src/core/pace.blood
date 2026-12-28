@@ -1,0 +1,71 @@
+/// Keeps the host from getting ahead of its viewer. A picture held back is never captured, so nothing is lost by waiting.
+///
+/// Two measurements set how many pictures may be on their way: the quickest trip so far, and how long the viewer
+/// needs per picture. Enough to fill that trip plus a little slack keeps it busy without a growing queue.
+namespace bloodvnc.core
+
+priv struct Flight { id: u64, at: u64, done: u64 }
+
+/// Pictures sent and not yet shown.
+pub struct Pace {
+    priv waiting: Vec<Flight>, priv done: u64,
+    priv best: u64, priv best_at: u64, priv each: u64,
+    priv prompt: bool, priv forced: bool, priv drain: bool, priv moved: u64
+}
+
+const SLACK_NS: u64 = 20_000_000
+/// Over UDP a lost picture is only noticed when later ones arrive, so more must be on their way.
+const SLACK_UDP_NS: u64 = 60_000_000
+/// Older viewers acknowledge ten times a second instead of after each picture.
+const SLACK_OLD_NS: u64 = 120_000_000
+/// How long the quickest trip counts. Then the queue empties once, so that a changed network is measured afresh.
+const MEASURE_NS: u64 = 5_000_000_000
+/// TCP loses nothing, so only a long silence means the viewer needs a fresh start.
+const STUCK_NS: u64 = 3_000_000_000
+
+pub fn pace() -> Pace {
+    Pace { waiting: [], done: 0, best: 0, best_at: 0, each: 0, prompt: false, forced: false, drain: false, moved: 0 }
+}
+
+/// Call it just before sending, because sending may block.
+pub fn pace_sent(mut p: Pace, id: u64, now: u64) {
+    if p.waiting.len() == 0 { p.moved = now }
+    if p.drain && p.waiting.len() == 0 { p.drain = false; p.best = 0 }
+    p.waiting.push(Flight { id, at: now, done: p.done })
+    p.forced = false
+}
+
+/// The viewer has shown picture `id`. `prompt` means it says so after every picture.
+pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, now: u64) {
+    p.prompt = prompt
+    let before = p.waiting.len()
+    let mine: Option<Flight> = .None
+    for f in p.waiting { if f.id == id { mine = .Some(f) } }
+    p.waiting.retain { f => f.id > id }
+    let gone = before - p.waiting.len()
+    if gone == 0 { return }
+    p.done += gone
+    p.moved = now
+    if mine is .Some(f) {
+        let took = std.num.max(since(now, f.at), 1)
+        p.each = took / std.num.max(p.done - f.done, 1)
+        if p.best == 0 || took <= p.best + p.best / 8 {
+            p.best = if p.best == 0 { took } else { std.num.min(p.best, took) }
+            p.best_at = now
+        } else if since(now, p.best_at) > MEASURE_NS { p.drain = true }
+    }
+}
+
+/// The viewer needs a new start, so the next picture must go out whatever is still on its way.
+pub fn pace_force(mut p: Pace) { p.forced = true }
+
+/// Whether to capture and send another picture now.
+pub fn pace_ready(p: Pace, udp: bool) -> bool {
+    if p.forced || p.waiting.len() == 0 { return true }
+    if p.drain || p.best == 0 { return false }
+    let slack = if !p.prompt { SLACK_OLD_NS } else if udp { SLACK_UDP_NS } else { SLACK_NS }
+    p.waiting.len() <= (p.best + slack) / std.num.max(p.each, 1_000_000)
+}
+
+/// Whether pictures are on their way and may still arrive.
+pub fn pace_busy(p: Pace, now: u64) -> bool { p.waiting.len() > 0 && since(now, p.moved) < STUCK_NS }

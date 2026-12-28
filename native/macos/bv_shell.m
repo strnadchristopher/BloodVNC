@@ -138,9 +138,9 @@ int32_t bv_shell_service(int32_t action) {
         if (action == 1 || action == 2) {
             if (!script) return bvm_fail(BV_E_UNSUPPORTED, @"the login service needs the app bundle");
             // macOS asks for an administrator itself; we never see the password.
-            NSString *src = [NSString stringWithFormat:@"do shell script (quoted form of \"%@\") & \" %@\" with administrator privileges",
+            NSString *src = [NSString stringWithFormat:@"do shell script (quoted form of \"%@\") & \" %@ %u\" with administrator privileges",
                              [[script stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""],
-                             action == 1 ? @"install" : @"remove"];
+                             action == 1 ? @"install" : @"remove", getuid()];
             NSDictionary *err = nil;
             if (![[[NSAppleScript alloc] initWithSource:src] executeAndReturnError:&err])
                 return bvm_fail([err[NSAppleScriptErrorNumber] intValue] == -128 ? BV_E_PERMISSION : BV_E_FAIL, @"login service: %@", err[NSAppleScriptErrorMessage]);

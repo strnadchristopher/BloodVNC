@@ -11,7 +11,7 @@ enum { LTR_RING = 64 };
     uint32_t _w, _h, _codec;
     os_unfair_lock _mu;  // guards the four below, which other threads set
     BOOL _wantKey, _wantRecover;
-    uint64_t _lastGood;
+    uint64_t _lastGood, _lastAsked;
     uint32_t _kbps, _fps;
     BOOL _tuned;
     uint64_t _prevId;
@@ -79,7 +79,8 @@ static void encoded(void *ctx, void *ref, OSStatus st, VTEncodeInfoFlags fl, CMS
 
 - (void)recoverFrom:(uint64_t)lastGood {
     os_unfair_lock_lock(&_mu);
-    if (lastGood) _wantRecover = YES, _lastGood = lastGood;
+    // Asked twice from the same place: the reference didn't help, so start afresh.
+    if (lastGood && lastGood != _lastAsked) _wantRecover = YES, _lastGood = _lastAsked = lastGood;
     else _wantKey = YES;
     os_unfair_lock_unlock(&_mu);
 }
@@ -138,12 +139,18 @@ static void encoded(void *ctx, void *ref, OSStatus st, VTEncodeInfoFlags fl, CMS
     os_unfair_lock_unlock(&_mu);
 
     NSMutableDictionary *opt = [NSMutableDictionary new];
-    uint64_t ref = _prevId;
+    uint64_t ref = _prevId, frameId = _nextId;
     if (recover && !key) {
         // The newest long-term reference the client certainly has.
         int best = -1;
-        for (int i = 0; i < LTR_RING; i++)
-            if (_ltrTok[i] && _ltrId[i] <= good && (best < 0 || _ltrId[i] > _ltrId[best])) best = i;
+        for (int i = 0; i < LTR_RING; i++) {
+            if (_ltrTok[i] && _ltrId[i] > good) {  // the client never decoded these; never refer to them again
+                CFRelease(_ltrTok[i]);
+                _ltrTok[i] = NULL;
+            }
+            // The decoder remembers its last 64 frames.
+            if (_ltrTok[i] && frameId - _ltrId[i] < 60 && (best < 0 || _ltrId[i] > _ltrId[best])) best = i;
+        }
         if (_ltr && best >= 0) {
             opt[(id)kVTEncodeFrameOptionKey_AcknowledgedLTRTokens] = @[(__bridge id)_ltrTok[best]];
             opt[(id)kVTEncodeFrameOptionKey_ForceLTRRefresh] = @YES;
@@ -156,7 +163,6 @@ static void encoded(void *ctx, void *ref, OSStatus st, VTEncodeInfoFlags fl, CMS
 
     _out = [NSMutableData dataWithCapacity:256 * 1024];
     _status = kVTVideoEncoderMalfunctionErr;
-    uint64_t frameId = _nextId;
     CMTime pts = CMTimeMake((int64_t)(bvm_now_ns() / 1000), 1000000);
     OSStatus e = VTCompressionSessionEncodeFrame(_s, pixels, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)opt, NULL, NULL);
     if (!e) e = VTCompressionSessionCompleteFrames(_s, pts);
@@ -166,6 +172,9 @@ static void encoded(void *ctx, void *ref, OSStatus st, VTEncodeInfoFlags fl, CMS
         [self recoverFrom:0];
         bvm_fail(BV_E_FAIL, @"encoder error %d", (int)(e ?: _status));
         return nil;
+    }
+    if (_key) {  // the decoder forgets everything before a key frame
+        for (int i = 0; i < LTR_RING; i++) if (_ltrTok[i]) CFRelease(_ltrTok[i]), _ltrTok[i] = NULL;
     }
     if (_token) {
         if (_ltrTok[_ltrNext]) CFRelease(_ltrTok[_ltrNext]);

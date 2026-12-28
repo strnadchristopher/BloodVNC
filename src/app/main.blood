@@ -1,0 +1,122 @@
+/// Picks a role from the command line.
+namespace bloodvnc
+
+const USAGE: str = "BloodVNC 0.1.0
+
+  bloodvnc host                         share this computer
+  bloodvnc code                         make a two-minute pairing code for this computer
+  bloodvnc pair ADDRESS CODE            pair with another computer
+  bloodvnc list ADDRESS                 show its monitors and workspaces
+  bloodvnc view ADDRESS [options]       open its screen
+
+Options for view
+  --workspace N   --monitor N           what to show (default: the main desktop)
+  --size WxH                            ask for this many pixels
+  --match                               follow the window's own size
+  --detached                            leave the other computer's screens as they are
+  --fps N   --kbps N                    limits
+  --full                                start full screen
+  --stats                               print measurements every second
+  --port N                              default 47820
+"
+
+struct Problem { text: str }
+
+priv fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
+
+priv fn number(s: str) -> u32 fails { Problem } {
+    let n = try { std.num.parse_u64(s)? } catch { _ => fail Problem { text: "Not a number: $s" } }
+    if n > 1_000_000 { fail Problem { text: "Too large: $s" } }
+    n.to_u32()
+}
+
+priv fn options(args: [str]) -> bloodvnc.core.ViewOptions fails { Problem } {
+    let o = bloodvnc.core.ViewOptions { address: args[0].clone() }
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        match a {
+            "--match" => { o.match_window = true; continue }
+            "--full" => { o.fullscreen = true; continue }
+            "--stats" => { o.stats = true; continue }
+            "--detached" => { o.config.flags = o.config.flags | 1; continue }
+            _ => {}
+        }
+        if i >= args.len() { fail Problem { text: "Unknown option, or its value is missing: $a" } }
+        let v = args[i]
+        i += 1
+        match a {
+            "--workspace" => { o.config.target_kind = 2; o.config.target_id = number(v)?.to_i64() }
+            "--monitor" => { o.config.target_kind = 1; o.config.target_id = number(v)?.to_i64() }
+            "--fps" => { o.config.max_fps = number(v)? }
+            "--kbps" => { o.config.bitrate_kbps = number(v)? }
+            "--port" => { o.port = number(v)?.to_u16() }
+            "--size" => {
+                let parts = v.split("x")
+                if parts.len() != 2 { fail Problem { text: "Write the size as 1920x1080" } }
+                o.config.width = number(parts[0])?
+                o.config.height = number(parts[1])?
+            }
+            _ => fail Problem { text: "Unknown option: $a" },
+        }
+    }
+    o
+}
+
+priv fn explain(e: bloodvnc.core.ViewError) -> Problem {
+    Problem { text: match e {
+        .Unreachable => "No answer from that computer. Is BloodVNC running there?",
+        .HostChanged => "That address now belongs to a different computer, so BloodVNC stopped. Pair again only if you expected this.",
+        .NotPaired => "This device isn't paired with that computer yet.",
+        .WrongCode => "That code is wrong or has expired. Make a new one and try again.",
+        .Busy => "Someone else is connected.",
+        .Lost => "The connection was lost.",
+        .Window => "Couldn't open a window on this computer",
+    } }
+}
+
+priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, bloodvnc.core.Sodium, bloodvnc.core.Native } fails { Problem } {
+    if args.len() == 0 { say(USAGE); return }
+    if bloodvnc.core.Sodium.init() < 0 || bloodvnc.core.Native.runtime() != 1 { fail Problem { text: "Couldn't start the crypto library" } }
+    let dir = try { bloodvnc.core.data_dir()? } catch { _ => fail Problem { text: "Couldn't open the BloodVNC data folder" } }
+    match args[0] {
+        "host" => {
+            let port: u16 = if args.len() == 3 && args[1] == "--port" { number(args[2])?.to_u16() } else { bloodvnc.core.PORT }
+            if bloodvnc.core.Native.host_open() < 0 { fail Problem { text: "Can't share this screen: ${bloodvnc.core.native_error()}" } }
+            defer bloodvnc.core.Native.host_close()
+            let secret = try { bloodvnc.core.device_key(dir)? } catch { _ => fail Problem { text: "Couldn't read this device's key" } }
+            let g = bloodvnc.core.gate_new()
+            defer bloodvnc.core.gate_drop(move g)
+            try { bloodvnc.core.host_serve(g, dir, secret, std.sys.SocketAddr.unspecified(port))? } catch { _ => fail Problem { text: "Port $port is already in use" } }
+        }
+        "code" => {
+            let code = try { bloodvnc.core.pairing_open(dir)? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
+            say(code)
+        }
+        "pair" | "list" => {
+            if args.len() < 2 { fail Problem { text: "Which computer?" } }
+            let from: u64 = if args[0] == "pair" { 2 } else { 1 }
+            if args.len() <= from { fail Problem { text: "The pairing code is missing" } }
+            let o = options([args[1].clone()])?
+            if args.len() == from + 3 && args[from + 1] == "--port" { o.port = number(args[from + 2])?.to_u16() }
+            if from == 2 { o.code = args[2].clone() }
+            let j = try { bloodvnc.core.join(dir, o)? } catch { e => fail explain(e) }
+            if from == 2 { say("Paired") } else { say(bloodvnc.core.text_of(j.sessions)) }
+            bloodvnc.core.leave(move j)
+        }
+        "view" => {
+            if args.len() < 2 { fail Problem { text: "Which computer?" } }
+            let o = options(args[1..])?
+            try { bloodvnc.core.view_run(dir, o)? } catch { e => fail explain(e) }
+        }
+        _ => fail Problem { text: "Unknown command: ${args[0]}" },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.tasks.PoolTasks, std.os.Libc, bloodvnc.core.Sodium, bloodvnc.core.Native } {
+        let args = std.os.args()
+        try { run(args)?; 0 } catch { Problem { text } => { std.sys.Stdio.eprintln(text); 1 } }
+    }
+}

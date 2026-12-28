@@ -1,0 +1,56 @@
+# Cross-builds the Windows native library, then runs its tests on a clean Windows machine.
+# The runner has no real GPU or monitor, so this proves the software paths only.
+name: Windows
+on:
+  push:
+    branches: [windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 lld-19 llvm-19 ffmpeg
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: Windows SDK
+        run: |
+          v=0.10.0; n=xwin-$v-x86_64-unknown-linux-musl; u=https://github.com/Jake-Shadle/xwin/releases/download/$v
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$u/$n.tar.gz"
+          curl -fsSLO "$u/$n.tar.gz.sha256"
+          echo "$(cut -d' ' -f1 "$n.tar.gz.sha256")  $n.tar.gz" | sha256sum -c
+          tar xzf "$n.tar.gz"
+          "$n/xwin" --accept-license splat --output "$RUNNER_TEMP/sdk"
+          echo "BVNC_WINSDK=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - run: native/windows/build.sh test
+      - name: Test clip
+        run: >
+          ffmpeg -v error -f lavfi -i testsrc2=size=1920x1080:rate=60:duration=5 -c:v libx264 -preset fast
+          -tune zerolatency -pix_fmt yuv420p -bsf:v h264_metadata=aud=insert build/bin/clip.h264
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-tests
+          path: build/bin
+  run:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-tests
+      - run: ver
+      - name: View, decode and draw
+        run: viewtest.exe clip.h264 1920 1080 60 1
+      - name: Capture, encode and input
+        if: always()
+        run: hosttest.exe 5 capture.h264 input

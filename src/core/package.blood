@@ -2,9 +2,9 @@
 Package {
     name: "bloodvnc.core"
     ffi: Ffi {
-        symbols: ["sodium_*", "crypto_*", "randombytes_buf"]
-        linux: Link { libs: ["sodium"], lib_dirs: ["lib"] }
-        macos: Link { libs: ["sodium"], lib_dirs: ["lib"] }
-        windows: Link { libs: ["libsodium", "advapi32"], lib_dirs: ["lib"] }
+        symbols: ["sodium_*", "crypto_*", "randombytes_buf", "bv_*"]
+        linux: Link { libs: ["bvnative", "sodium", "m", "dl", "pthread"], lib_dirs: ["lib"] }
+        macos: Link { libs: ["bvnative", "sodium"], lib_dirs: ["lib"] }
+        windows: Link { libs: ["bvnative", "libsodium", "advapi32", "user32", "gdi32", "shell32", "ole32", "dwmapi", "d3d11", "dxgi", "dxguid", "mfuuid", "wmcodecdspuuid"], lib_dirs: ["lib"] }
     }
 }

@@ -1,0 +1,63 @@
+/// The platform library, as declared in native/include/bloodvnc.h.
+namespace bloodvnc.core
+
+@repr(C) @derive(Copy)
+pub struct Frame { id: u64 = 0, capture_ns: u64 = 0, encode_ns: u64 = 0, width: u32 = 0, height: u32 = 0, codec: u32 = 0, flags: u32 = 0, ref_id_lo: u32 = 0, reserved: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Input { kind: u32 = 0, code: u32 = 0, x: i32 = 0, y: i32 = 0, value: i32 = 0, flags: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct StreamConfig { target_id: i64 = 0, target_kind: u32 = 0, flags: u32 = 0, width: u32 = 0, height: u32 = 0, max_fps: u32 = 0, bitrate_kbps: u32 = 0, codecs: u32 = 0, scale_milli: u32 = 0, reserved0: u32 = 0, reserved1: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct Cursor { serial: u64 = 0, x: i32 = 0, y: i32 = 0, visible: u32 = 0, width: u32 = 0, height: u32 = 0, hot_x: u32 = 0, hot_y: u32 = 0, reserved: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct ViewConfig { width: u32 = 0, height: u32 = 0, codec: u32 = 0, flags: u32 = 0, reserved0: u32 = 0, reserved1: u32 = 0, reserved2: u32 = 0, reserved3: u32 = 0 }
+
+/// `bv_event`, with its `bv_input` spelled out so the struct stays flat.
+@repr(C) @derive(Copy)
+pub struct ViewEvent { kind: u32 = 0, a: i32 = 0, b: i32 = 0, c: i32 = 0, in_kind: u32 = 0, in_code: u32 = 0, in_x: i32 = 0, in_y: i32 = 0, in_value: i32 = 0, in_flags: u32 = 0 }
+
+@repr(C) @derive(Copy)
+pub struct ViewStats { last_id: u64 = 0, decode_ns: u64 = 0, present_ns: u64 = 0, presented_at_ns: u64 = 0, dropped: u64 = 0, hardware: u32 = 0, reserved: u32 = 0 }
+
+pub shareable extern service Native {
+    fn last_error(mut buf: [u8]) -> i32 = "bv_last_error"
+    fn runtime() -> i32 = "bv_runtime"
+    fn abi_version() -> i32 = "bv_abi_version"
+    fn host_open() -> i32 = "bv_host_open"
+    fn host_close() = "bv_host_close"
+    fn sessions(mut buf: [u8]) -> i32 = "bv_host_sessions"
+    fn sessions_wait(timeout_ms: u32) -> i32 = "bv_host_sessions_wait"
+    fn stream_start(cfg: StreamConfig, @ptr mut stream: [u64]) -> i32 = "bv_host_stream_start"
+    fn stream_next(stream: u64, timeout_ms: u32, mut info: Frame, mut buf: [u8]) -> i32 = "bv_host_stream_next"
+    fn stream_recover(stream: u64, last_good: u64) -> i32 = "bv_host_stream_recover"
+    fn stream_tune(stream: u64, kbps: u32, fps: u32) -> i32 = "bv_host_stream_tune"
+    fn stream_stop(stream: u64) -> i32 = "bv_host_stream_stop"
+    fn host_cursor(stream: u64, timeout_ms: u32, known: u64, mut info: Cursor, mut buf: [u8]) -> i32 = "bv_host_cursor"
+    fn host_input(stream: u64, events: [Input]) -> i32 = "bv_host_input"
+    fn presence(who: [u8]) -> i32 = "bv_host_presence"
+    fn clipboard_next(timeout_ms: u32, mut buf: [u8]) -> i32 = "bv_clipboard_next"
+    fn clipboard_set(text: [u8]) -> i32 = "bv_clipboard_set"
+    fn view_codecs() -> i32 = "bv_view_codecs"
+    fn view_open(cfg: ViewConfig, title: [u8], @ptr mut handle: [u64]) -> i32 = "bv_view_open"
+    fn view_submit(v: u64, info: Frame, data: [u8]) -> i32 = "bv_view_submit"
+    fn view_poll(v: u64, timeout_ms: u32, mut events: [ViewEvent]) -> i32 = "bv_view_poll"
+    fn view_set(v: u64, flags: u32) -> i32 = "bv_view_set"
+    fn view_cursor(v: u64, info: Cursor, bgra: [u8]) -> i32 = "bv_view_cursor"
+    fn view_stats(v: u64, mut out: ViewStats) -> i32 = "bv_view_get_stats"
+    fn view_close(v: u64) -> i32 = "bv_view_close"
+    fn data_dir(mut buf: [u8]) -> i32 = "bv_shell_data_dir"
+}
+
+pub const E_SPACE: i32 = -4
+pub const E_AGAIN: i32 = -7
+
+pub fn native_error() -> str needs { Native } {
+    let b = zeros(512)
+    let n = Native.last_error(mut b.items.slice_mut(0, 512))
+    if n <= 0 { return "unknown error" }
+    clean_name(b[0..n.to_u64()])
+}

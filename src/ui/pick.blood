@@ -1,0 +1,98 @@
+/// Choosing what to open: monitors where they really stand, then workspaces no monitor is showing.
+namespace bloodvnc.ui
+
+/// Where the monitor map sits: remote pixels to window points.
+@derive(Copy)
+pub struct Fit {
+    pub left: f32
+    pub top: f32
+    pub scale: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// The largest scale that shows every monitor inside `w` by `h`.
+pub fn fit(monitors: Vec<bloodvnc.ui.Monitor>, w: f32, h: f32) -> bloodvnc.ui.Fit {
+    if monitors.len() == 0 || w <= 0.0 || h <= 0.0 { return Fit { left: 0.0, top: 0.0, scale: 0.0, w: 0.0, h: 0.0 } }
+    let x0 = monitors[0].x
+    let y0 = monitors[0].y
+    let x1 = x0
+    let y1 = y0
+    for m in monitors {
+        if m.x < x0 { x0 = m.x }
+        if m.y < y0 { y0 = m.y }
+        if m.x + m.width > x1 { x1 = m.x + m.width }
+        if m.y + m.height > y1 { y1 = m.y + m.height }
+    }
+    let span_w = x1 - x0
+    let span_h = y1 - y0
+    if span_w <= 0.0 || span_h <= 0.0 { return Fit { left: x0, top: y0, scale: 0.0, w: 0.0, h: 0.0 } }
+    let a = w / span_w
+    let b = h / span_h
+    let scale = if a < b { a } else { b }
+    Fit { left: x0, top: y0, scale, w: span_w * scale, h: span_h * scale }
+}
+
+/// The workspace a monitor is showing, or the monitor's own name.
+priv fn monitor_label(s: bloodvnc.ui.State, m: bloodvnc.ui.Monitor) -> str {
+    for w in s.workspaces { if w.visible && w.monitor == m.id { return w.name.clone() } }
+    m.name.clone()
+}
+
+priv fn pick(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        words(mut v, "title", s.host, HUGE, ui.FACE_SEMIBOLD, l.text)
+        v.describe_heading()
+        v.space()
+        quiet_button(mut v, "leave", "Disconnect", l, .Disconnect)
+    }
+    if !(s.session is .Ready) {
+        v.col("away", ui.Box { h: .Fill, justify: .Center, gap: 24.0 }) { mut v =>
+            let what = match s.session { .Locked => "Locked", .Login => "Nobody is signed in", _ => "The screen is asleep" }
+            words(mut v, "what", what, LARGE, ui.FACE_REGULAR, l.quiet)
+            let act = match s.session { .Locked => "Unlock", .Login => "Sign in", _ => "Wake" }
+            main_button(mut v, "go", act, l, true, .Open(if s.session is .Login { Target.Login } else { Target.Desktop }))
+        }
+        return
+    }
+    let room_w = v.width() - EDGE * 2.0
+    let room_h = v.height() * 0.42
+    let f = fit(s.monitors, room_w, room_h)
+    v.row("map-row", ui.Box { justify: .Center }) { mut v =>
+        v.stack("map", ui.Box { w: .Fixed { pt: f.w }, h: .Fixed { pt: f.h } }) { mut v =>
+            for i in 0..s.monitors.len() {
+                let m = s.monitors[i].clone()
+                let at = ui.Insets { left: (m.x - f.left) * f.scale + 3.0, top: (m.y - f.top) * f.scale + 3.0, right: 0.0, bottom: 0.0 }
+                v.col_at("place", i, ui.Box { w: .Fill, h: .Fill, pad: at }) { mut v =>
+                    let tile = v.style(ui.Style {
+                        radius: 8.0, corners: .Squircle, bg: .Some(l.raised), hover_bg: .Some(l.hover), pressed_bg: .Some(l.press)
+                        color: .Some(l.text), font: ui.Font.aligned(LARGE, ui.FACE_SEMIBOLD, .Center)
+                    })
+                    let label = monitor_label(s, m)
+                    v.button_box("open", label, .Fixed { pt: m.width * f.scale - 6.0 }, .Fixed { pt: m.height * f.scale - 6.0 }, tile, .Open(.Monitor(m.id)))
+                }
+            }
+        }
+    }
+    let hidden: Vec<u64> = []
+    for i in 0..s.workspaces.len() { if !s.workspaces[i].visible { hidden.push(i) } }
+    v.scroll("rest", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if hidden.len() > 0 { words(mut v, "label", "Not on a monitor", SMALL, ui.FACE_REGULAR, l.quiet) }
+        for i in 0..hidden.len() {
+            let w = s.workspaces[hidden[i]].clone()
+            v.stack_ix(i, ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
+                let hit = v.style(ui.Style {
+                    pad: ui.Insets.xy(16.0, 14.0), radius: 10.0, corners: .Squircle
+                    bg: .Some(l.raised), hover_bg: .Some(l.hover), pressed_bg: .Some(l.press)
+                    color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_SEMIBOLD)
+                })
+                v.button_box("open", w.name, .Fill, .Fill, hit, .Open(.Workspace(w.id)))
+                v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 56.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                    v.decorative()
+                    words(mut v, "title", w.title, SMALL, ui.FACE_REGULAR, l.quiet)
+                }
+            }
+        }
+    }
+    if s.monitors.len() > 1 { main_button(mut v, "all", "Open every monitor", l, true, .Open(.Desktop)) }
+}

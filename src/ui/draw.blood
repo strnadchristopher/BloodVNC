@@ -1,0 +1,138 @@
+/// The app window's screens.
+namespace bloodvnc.ui
+
+pub fn draw(s: bloodvnc.ui.State, mut v: ui.View<bloodvnc.ui.Msg>) {
+    let l = look(s.light)
+    let root = v.style(ui.Style { bg: .Some(l.bg), color: .Some(l.text) })
+    v.col("root", ui.Box { h: .Fill, style: root, pad: ui.Insets.all(EDGE), gap: 24.0 }) { mut v =>
+        match s.screen {
+            .Home => home(mut v, s, l)
+            .Connecting => connecting(mut v, s, l)
+            .Pair => pair(mut v, s, l)
+            .Pick => pick(mut v, s, l)
+        }
+        // While someone is connected this stays visible on every screen.
+        if s.screen is .Home || s.peers.len() > 0 { share(mut v, s, l) }
+    }
+}
+
+/// What went wrong, in words that say what to do next.
+pub fn trouble_text(t: bloodvnc.ui.Trouble, host: str) -> str {
+    match t {
+        .None => ""
+        .BadAddress => "That isn't an address. Try a name like studio, or an IP."
+        .Unreachable => "Can't reach $host. Check that it's on and sharing."
+        .WrongCode => "That code didn't match. Enter the new one on $host."
+        .CodeExpired => "That code ran out. Enter the new one on $host."
+        .TooManyTries => "Too many tries. Wait a minute, then try again."
+        .Dropped => "Lost the connection to $host."
+        .ShareFailed => "Couldn't start sharing."
+    }
+}
+
+priv fn field_style(mut v: ui.View<bloodvnc.ui.Msg>, key: str, l: bloodvnc.ui.Look, size: f32, face: u8) -> ui.FieldSpec {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 14.0), radius: 14.0, corners: .Squircle, focus_for: v.scope_id().child(key)
+        bg: .Some(l.raised), color: .Some(l.text), caret_ink: .Some(l.red), font: ui.Font.sized(size, face)
+    })
+    ui.FieldSpec { style: st, h: .Fixed { pt: 56.0 } }
+}
+
+priv fn home(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.key(.Enter, ui.Mods {}, .Submit)
+    v.col("connect", ui.Box { gap: 12.0 }) { mut v =>
+        let spec = field_style(mut v, "address", l, LARGE, ui.FACE_REGULAR)
+        v.field("address", "Name or address", s.address, spec) { move text => Msg.Address(move text) }
+        if !(s.trouble is .None | .ShareFailed) {
+            v.row("trouble", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.text_box("why", trouble_text(s.trouble, s.host), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(SMALL, ui.FACE_REGULAR), color: .Some(l.text) }))
+                v.describe_live_polite()
+                if s.trouble is .Unreachable | .Dropped | .TooManyTries {
+                    quiet_button(mut v, "again", if s.trouble is .Dropped { "Reconnect" } else { "Try again" }, l, .Submit)
+                }
+            }
+        }
+    }
+    v.scroll("recents", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+        for i in 0..s.recents.len() {
+            v.stack_ix(i, ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
+                let hit = v.style(ui.Style {
+                    pad: ui.Insets { left: 16.0, top: 14.0, right: 160.0, bottom: 14.0 }, radius: 10.0, corners: .Squircle
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(l.raised), pressed_bg: .Some(l.hover)
+                    color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_MEDIUM)
+                })
+                v.button_box("hit", s.recents[i].name, .Fill, .Fill, hit, .Pick(i))
+                if s.recents[i].name != s.recents[i].address {
+                    v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+                        v.decorative()
+                        v.space()
+                        words(mut v, "address", s.recents[i].address, SMALL, ui.FACE_REGULAR, l.quiet)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn connecting(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.col("wait", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 16.0 }) { mut v =>
+        words(mut v, "host", s.host, HUGE, ui.FACE_SEMIBOLD, l.text)
+        words(mut v, "state", "Connecting", BODY, ui.FACE_REGULAR, l.quiet)
+        v.describe_live_polite()
+        quiet_button(mut v, "cancel", "Cancel", l, .Back)
+    }
+}
+
+priv fn pair(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.key(.Enter, ui.Mods {}, .Submit)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.col("pair", ui.Box { h: .Fill, justify: .Center, gap: 24.0 }) { mut v =>
+        v.col("head", ui.Box { gap: 8.0 }) { mut v =>
+            words(mut v, "title", "Pair with ${s.host}", HUGE, ui.FACE_SEMIBOLD, l.text)
+            v.describe_heading()
+            let line = if s.trouble is .None { "Enter the code shown on ${s.host}. You only do this once." } else { trouble_text(s.trouble, s.host) }
+            v.text_box("line", line, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(BODY, ui.FACE_REGULAR), color: .Some(if s.trouble is .None { l.quiet } else { l.text }) }))
+            v.describe_live_polite()
+        }
+        let spec = field_style(mut v, "code", l, LARGE, ui.FACE_MONO)
+        v.field("code", "Code", spaced_code(s.code), spec) { move text => Msg.Code(move text) }
+        main_button(mut v, "go", "Pair", l, s.code.len() == CODE_DIGITS, .Submit)
+        v.row("foot", ui.Box { justify: .Center }) { mut v => quiet_button(mut v, "back", "Cancel", l, .Back) }
+    }
+}
+
+priv fn share(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.col("share", ui.Box { gap: 8.0 }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
+        v.col("in", ui.Box { gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            // The switch shows where it's going while the host answers.
+            switch_row(mut v, "switch", "Share this computer", s.sharing != s.share_busy, l, .ToggleShare)
+            if s.trouble is .ShareFailed { words(mut v, "failed", trouble_text(s.trouble, ""), SMALL, ui.FACE_REGULAR, l.text) }
+            if s.sharing {
+                for i in 0..s.share_addresses.len() {
+                    v.row_at("address", i, ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
+                        words(mut v, "what", if i == 0 { "Address" } else { "" }, SMALL, ui.FACE_REGULAR, l.quiet)
+                        v.space()
+                        words(mut v, "is", s.share_addresses[i], SMALL, ui.FACE_MEDIUM, l.text)
+                    }
+                }
+                if s.share_code.len() > 0 {
+                    v.row("code", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+                        words(mut v, "what", "Code", SMALL, ui.FACE_REGULAR, l.quiet)
+                        v.space()
+                        words(mut v, "is", spaced_code(s.share_code), LARGE, ui.FACE_MONO, l.text)
+                    }
+                }
+                for i in 0..s.peers.len() {
+                    v.row_at("peer", i, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0 }) { mut v =>
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { corners: .Circle, bg: .Some(l.red) }) })
+                        words(mut v, "who", "${s.peers[i].name} is connected", BODY, ui.FACE_REGULAR, l.text)
+                        v.space()
+                        quiet_button(mut v, "kick", "Disconnect", l, .Kick(s.peers[i].id))
+                    }
+                }
+            }
+        }
+    }
+}

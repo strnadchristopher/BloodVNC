@@ -228,13 +228,15 @@ static int guard_start(stream *s) {
 }
 static void give_back(stream *s) {
   if (!s->undo[0]) return;
-  free(ctl("%s", s->undo)); s->undo[0] = 0;
+  char *r = ctl("%s", s->undo); s->undo[0] = 0;
+  if (!r || strstr(r, "rror")) fprintf(stderr, "bloodvnc: putting the layout back: %.300s\n", r ? r : "no answer");
+  free(r);
   if (s->guard_fd >= 0) { if (write(s->guard_fd, "k", 1) < 0) {} close(s->guard_fd); s->guard_fd = -1; while (waitpid(s->guard, NULL, 0) < 0 && errno == EINTR) {} }
 }
 /* Shows workspace `ws` on a headless output at w x h. `home` is the monitor it lives on, `focused` the one in use. */
 static int32_t borrow(stream *s, const char *ws, const char *home, const char *focused, int shown, uint32_t w, uint32_t h, double fps, double scale) {
   char name[64], qw[160], qh[160], qf[160], cmd[1024]; double cx = 0, cy = 0;
-  snprintf(name, sizeof name, PREFIX "%d", s->slot + 1); lua_q(ws, qw, sizeof qw); lua_q(home, qh, sizeof qh); lua_q(focused, qf, sizeof qf);
+  snprintf(name, sizeof name, PREFIX "%d-%d", (int)getpid(), s->slot + 1); lua_q(ws, qw, sizeof qw); lua_q(home, qh, sizeof qh); lua_q(focused, qf, sizeof qf);
   char *pos = ctl("j/cursorpos"); if (pos) { cx = js_num(pos, "x"); cy = js_num(pos, "y"); } free(pos);
   /* One request, so it can't stop half way. A workspace its monitor was showing is shown there again, unless
    * someone has picked another since. Hyprland centres the pointer when an output goes, so that is put back too. */
@@ -248,7 +250,7 @@ static int32_t borrow(stream *s, const char *ws, const char *home, const char *f
     name, qw, qh, name, qw, qh, shown ? "true" : "false", s->slot, qw, qf, (int)cx, (int)cy, name);
   if (guard_start(s) < 0) { s->undo[0] = 0; return bv_set_error(BV_E_FAIL, "couldn't start the layout guard"); }
   /* Far from every real monitor, so a local mouse can't wander onto it. */
-  snprintf(cmd, sizeof cmd, "eval hl.monitor({output=\"%s\",mode=\"%ux%u@%.0f\",position=\"%dx20000\",scale=%.3f})", name, w, h, fps, 20000 + s->slot * 8000, scale);
+  snprintf(cmd, sizeof cmd, "eval hl.monitor({output=\"%s\",mode=\"%ux%u@%.0f\",position=\"%dx%d\",scale=%.3f})", name, w, h, fps, 20000 + s->slot * 8000, 20000 + (int)getpid() % 16 * 5000, scale);
   if (!ctl_ok(cmd)) goto fail;
   snprintf(cmd, sizeof cmd, "output create headless %s", name); if (!ctl_ok(cmd)) goto fail;
   snprintf(cmd, sizeof cmd, "eval local m=hl.get_monitor(\"%s\") if not m then error(\"no output\") end m:set_workspace(%s) "
@@ -752,8 +754,9 @@ int32_t bv_hypr_host_open(void) {
   conn c; if (conn_open(&c) < 0) return bv_set_error(BV_E_GONE, "Hyprland isn't answering");
   int ok = c.src && c.copy && c.vptr && c.vkbd; conn_close(&c);
   if (!ok) return bv_set_error(BV_E_UNSUPPORTED, "this Hyprland can't share its screen");
-  char *mons = ctl("j/monitors"); /* left over only if we and the guard were both killed */
-  for (const char *m = js_first(mons); m; m = js_next(m)) if (!strncmp(js_str(m, "name", n, sizeof n), PREFIX, sizeof PREFIX - 1)) free(ctl("output remove %s", n));
+  char *mons = ctl("j/monitors"); int pid; /* left over only if a host and its guard were both killed; never touch a live host's */
+  for (const char *m = js_first(mons); m; m = js_next(m))
+    if (sscanf(js_str(m, "name", n, sizeof n), PREFIX "%d-", &pid) == 1 && pid > 0 && kill(pid, 0) < 0 && errno == ESRCH) free(ctl("output remove %s", n));
   free(mons); return 0;
 }
 void bv_hypr_host_close(void) {

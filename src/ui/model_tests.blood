@@ -101,3 +101,24 @@ test "pressing Save twice saves once, and a failure lets it be tried again" {
     bloodvnc.ui.update(mut s, .Submit)
     assert s.out.len() == 2
 }
+
+test "removing a device asks first, and the answer comes from the list itself" {
+    let s = bloodvnc.ui.State {}
+    let ds: Vec<bloodvnc.ui.Device> = [bloodvnc.ui.Device { id: "a", name: "Laptop" }, bloodvnc.ui.Device { id: "b", name: "Travel" }]
+    bloodvnc.ui.update(mut s, .Net(.Devices { devices: ds.clone() }))
+    bloodvnc.ui.update(mut s, .Devices)
+    s.out = []
+    bloodvnc.ui.update(mut s, .Remove("a"))
+    bloodvnc.ui.update(mut s, .Remove("b"))
+    assert s.out.len() == 0 && s.removing == "b"
+    bloodvnc.ui.update(mut s, .Remove("b"))
+    bloodvnc.ui.update(mut s, .Remove("b"))
+    assert s.out.len() == 1
+    // Refused: it is still there, and still can be tried again.
+    bloodvnc.ui.update(mut s, .Net(.Failed { why: .SaveFailed }))
+    bloodvnc.ui.update(mut s, .Net(.Devices { devices: ds.clone() }))
+    assert s.screen is .Devices && s.trouble is .SaveFailed && s.removing == "b" && !s.saving
+    bloodvnc.ui.update(mut s, .Remove("b"))
+    bloodvnc.ui.update(mut s, .Net(.Devices { devices: [ds[0].clone()] }))
+    assert s.out.len() == 2 && s.removing == "" && !s.saving
+}

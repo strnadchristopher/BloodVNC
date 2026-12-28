@@ -32,7 +32,15 @@ priv fn sample(name: str) -> bloodvnc.ui.State {
         s.share_addresses.push("192.0.2.7")
         if name == "share" { s.share_code = "48205173" } else { s.peers.push(bloodvnc.ui.Peer { id: 1, name: "laptop" }) }
     }
-    if name == "pick" || name == "many" {
+    if name == "devices" || name == "remove" || name == "paired" {
+        let who: Vec<str> = ["Laptop", "Workshop", "Travel"]
+        for i in 0..3 { s.devices.push(bloodvnc.ui.Device { id: "$i", name: who[i].clone(), last: s.now - 40 - i * i * 400_000 }) }
+        if name != "paired" { bloodvnc.ui.update(mut s, .Devices) }
+        if name == "remove" { bloodvnc.ui.update(mut s, .Remove("1")) }
+    }
+    if name == "viewer" { s.can_share = false }
+    if name == "only" { s.view_only = true }
+    if name == "pick" || name == "many" || name == "only" {
         s.screen = .Pick
         s.monitors.push(bloodvnc.ui.Monitor { id: 0, name: "DP-1", x: 1440.0, y: 560.0, width: 3440.0, height: 1440.0 })
         s.monitors.push(bloodvnc.ui.Monitor { id: 1, name: "DP-2", x: 0.0, y: 0.0, width: 1440.0, height: 2560.0 })

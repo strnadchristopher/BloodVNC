@@ -199,6 +199,11 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
         }
         // Started by the app window, which writes the menu to it.
         "tray" => if !bloodvnc.core.tray_run() { fail Problem { text: "No tray here: ${bloodvnc.core.native_error()}", code: 17 } }
+        // Started by the app window when it can't draw.
+        "notice" => {
+            let why = if args.len() > 1 && args[1] == "bad-driver" { bloodvnc.core.NoWindow.BadDriver } else { bloodvnc.core.NoWindow.NoDriver }
+            if !bloodvnc.core.notice_run(why) { fail explain(.Window) }
+        }
         _ => fail Problem { text: "Unknown command: ${args[0]}" },
     }
 }

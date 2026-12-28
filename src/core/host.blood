@@ -311,10 +311,14 @@ priv fn watch(g: Gate, dir: str, secret: [u8], ip: [u8], fd: std.os.Fd, udp: std
     let who = "Someone"
     let paired = try { devices(dir)? } catch { _ => [] }
     for k in paired { if k.key == peer { who = k.name.clone() } }
-    let _ = Native.presence(std.bytes.of_str(who))
+    if Native.presence(std.bytes.of_str(who)) < 0 {
+        let p = sign_picture(who)
+        let _ = Native.host_sign(p.w, p.h, p.data)
+    }
     try { std.sys.Stdio.write_out("Connected $who\n")? } catch { _ => {} }
     defer {
         let _ = Native.presence(b"")
+        let _ = Native.host_sign(0, 0, b"")
         try { std.sys.Stdio.write_out("Disconnected\n")? } catch { _ => {} }
     }
     let _ = all {

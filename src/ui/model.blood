@@ -40,6 +40,14 @@ pub struct Workspace {
     pub title: str = ""
 }
 
+/// A device that may control this computer.
+pub struct Device {
+    pub id: str
+    pub name: str
+    /// When it last connected, in Unix seconds. 0 when that isn't known.
+    pub last: u64 = 0
+}
+
 /// Someone connected to this computer.
 pub struct Peer {
     pub id: u64
@@ -56,6 +64,8 @@ pub enum Screen {
     Edit
     /// Another machine answered at a saved address.
     Changed
+    /// The devices that may control this computer.
+    Devices
 }
 
 @derive(Copy, Eq)
@@ -88,19 +98,23 @@ pub enum Request {
     Disconnect
     Share { on: bool }
     Kick { id: u64 }
+    /// Read the paired devices again.
+    Devices
+    Remove { id: str }
 }
 
 /// News from the network side.
 pub enum Net {
     NeedCode { name: str }
     Connected { name: str }
-    Sessions { state: bloodvnc.ui.Session, monitors: Vec<bloodvnc.ui.Monitor>, workspaces: Vec<bloodvnc.ui.Workspace> }
+    Sessions { state: bloodvnc.ui.Session, view_only: bool, monitors: Vec<bloodvnc.ui.Monitor>, workspaces: Vec<bloodvnc.ui.Workspace> }
     Failed { why: bloodvnc.ui.Trouble }
     Recents { machines: Vec<bloodvnc.ui.Machine>, now: u64 }
     Seen { id: str, online: bool }
     Saved { id: str }
     Sharing { on: bool, addresses: Vec<str>, code: str }
     Peers { peers: Vec<bloodvnc.ui.Peer> }
+    Devices { devices: Vec<bloodvnc.ui.Device> }
 }
 
 pub enum Msg {
@@ -129,6 +143,9 @@ pub enum Msg {
     Disconnect
     ToggleShare
     Kick(u64)
+    Devices
+    /// The first asks, the second does it.
+    Remove(str)
     Net(bloodvnc.ui.Net)
     /// A new screen has been drawn, so its field can take the keyboard.
     Settled
@@ -164,9 +181,16 @@ pub struct State {
     /// How far the screen's list is scrolled, and the row that has to be in sight.
     pub top: f32 = 0.0
     pub keep: Option<u64> = Option.None
+    /// The other computer takes no mouse or keyboard.
+    pub view_only: bool = false
     pub session: bloodvnc.ui.Session = bloodvnc.ui.Session.Ready
     pub monitors: Vec<bloodvnc.ui.Monitor> = []
     pub workspaces: Vec<bloodvnc.ui.Workspace> = []
+    /// Whether this computer offers sharing at all.
+    pub can_share: bool = true
+    pub devices: Vec<bloodvnc.ui.Device> = []
+    /// The device whose Remove waits for a yes. Empty for none.
+    pub removing: str = ""
     pub sharing: bool = false
     /// True between flipping the switch and hearing back.
     pub share_busy: bool = false
@@ -202,6 +226,7 @@ pub fn typing_place(s: bloodvnc.ui.State) -> ui.Id {
         .Edit => ui.key("root").child("edit").child(if s.draft.id == "" { "address" } else { "name" })
         .Pick => if s.session is .Ready { ui.key("root").child("map-row").child("map").child("place").index(0).child("open") } else { ui.key("root").child("away").child("go") }
         .Changed => ui.key("root").child("changed").child("back")
+        .Devices => if s.devices.len() > 0 { ui.key("root").child("rows").child("list").child("row").index(0).child("hit") } else { ui.key("root").child("foot").child("back") }
         _ => ui.Id.none()
     }
 }
@@ -232,9 +257,15 @@ pub fn hidden(s: bloodvnc.ui.State) -> Vec<u64> {
     out
 }
 
+/// Where the device being asked about stands. Past the end when it isn't there.
+priv fn device_at(s: bloodvnc.ui.State) -> u64 {
+    for i in 0..s.devices.len() { if s.devices[i].id == s.removing { return i } }
+    s.devices.len()
+}
+
 priv fn aim_row(mut s: bloodvnc.ui.State, at: u64, part: str) {
     // Rows are named by what they hold, so typing doesn't move the keyboard off one.
-    let rows = if s.screen is .Pick { hidden(s) } else { matching(s) }
+    let rows: Vec<u64> = if s.screen is .Pick { hidden(s) } else if s.screen is .Devices { let all: Vec<u64> = []; for i in 0..s.devices.len() { all.push(i) }; all } else { matching(s) }
     if rows.len() == 0 { return }
     let n = if at < rows.len() { at } else { rows.len() - 1 }
     s.aim = ui.key("root").child("rows").child("list").child("row").index(rows[n])
@@ -328,6 +359,11 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
         .Back => {
             // Leaving now would look like it was undone.
             if s.saving { return }
+            if s.screen is .Devices {
+                s.trouble = .None
+                if s.removing != "" { let at = device_at(s); s.removing = ""; aim_row(mut s, at, "hit") } else { s.screen = .Home }
+                return
+            }
             if s.screen is .Edit && s.forgetting { s.forgetting = false; s.aim = typing_place(s); return }
             if s.screen is .Home { s.address = ""; s.trouble = .None; return }
             if !(s.screen is .Edit) { s.out.push(.Cancel) }
@@ -345,6 +381,12 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
             }
         }
         .Kick(id) => s.out.push(.Kick { id })
+        .Devices => { s.screen = .Devices; s.removing = ""; s.trouble = .None; s.top = 0.0; s.keep = .None; s.out.push(.Devices) }
+        .Remove(id) => {
+            s.trouble = .None
+            if s.removing != id { s.removing = id.clone(); s.aim = ui.key("root").child("sure").child("both").child("keep") }
+            else if !s.saving { s.saving = true; s.out.push(.Remove { id: id.clone() }) }
+        }
         .Net(news) => hear(mut s, move news)
         .Settled => {}
         .Closed => if s.tray { s.shown = false } else { s.done = true }
@@ -372,7 +414,8 @@ priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
             s.trouble = .None
             s.screen = .Pick
         }
-        .Sessions { state, monitors, workspaces } => {
+        .Sessions { state, view_only, monitors, workspaces } => {
+            s.view_only = view_only
             s.top = 0.0
             s.keep = .None
             s.session = state
@@ -384,7 +427,7 @@ priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
             // A reply that lands after the user pressed Back is old news.
             if s.screen is .Home { return }
             s.trouble = why
-            if s.screen is .Edit { s.saving = false; return }
+            if s.screen is .Edit | .Devices { s.saving = false; return }
             s.code = ""
             s.screen = if why is .WrongCode | .CodeExpired { .Pair } else if why is .KeyChanged { .Changed } else { .Home }
         }
@@ -411,5 +454,15 @@ priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
             s.share_code = move code
         }
         .Peers { peers } => s.peers = move peers
+        .Devices { devices } => {
+            let at = device_at(s)
+            s.devices = move devices
+            // Asking about a device that has gone makes no sense, and one just removed is done.
+            if s.removing != "" && device_at(s) == s.devices.len() {
+                s.removing = ""
+                s.saving = false
+                if s.screen is .Devices { if s.devices.len() > 0 { aim_row(mut s, at, "hit") } else { s.aim = typing_place(s) } }
+            }
+        }
     }
 }

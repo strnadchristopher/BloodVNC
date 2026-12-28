@@ -56,3 +56,10 @@ test "captured shows the way out, then nothing, and three Escapes show it again"
     let _ = bar_event(mut b, at(8, 0, 4, 0), true, 8 * S)
     assert bar_line(b) == "Connection stalled. Mouse released."
 }
+
+test "a sign is wide enough for its name, and the longest name still fits one line" {
+    let a = sign_picture("Laptop")
+    let b = sign_picture("ABCDEFGHIJKLMNOPQRSTUVWXYZ_ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghij")
+    assert a.h == 64 && a.data.len() == a.w.to_u64() * a.h.to_u64() * 4
+    assert b.h == 64 && b.w > a.w * 3 && b.w < 1600
+}

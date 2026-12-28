@@ -46,6 +46,7 @@ priv fn pick(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
         v.space()
         quiet_button(mut v, "leave", "Disconnect", l, .Disconnect)
     }
+    if s.view_only { v.text_box("only", "View only. ${s.host} didn't allow mouse and keyboard.", .Fill, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(SMALL, ui.FACE_REGULAR), color: .Some(l.quiet) })) }
     if !(s.session is .Ready) {
         v.col("away", ui.Box { h: .Fill, justify: .Center, gap: 24.0 }) { mut v =>
             let what = match s.session { .Locked => "Locked", .Login => "Nobody is signed in", _ => "The screen is asleep" }
@@ -79,7 +80,7 @@ priv fn pick(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
     let away = hidden(s)
     if away.len() == 0 { return }
     words(mut v, "label", "Not on a monitor", SMALL, ui.FACE_REGULAR, l.quiet)
-    let room = v.height() - EDGE * 2.0 - 34.0 - f.h - 18.0 - 24.0 * 3.0 - (if s.monitors.len() > 1 { 58.0 } else { 0.0 })
+    let room = v.height() - EDGE * 2.0 - 34.0 - f.h - 18.0 - 24.0 * 3.0 - (if s.monitors.len() > 1 { 58.0 } else { 0.0 }) - (if s.view_only { 44.0 } else { 0.0 })
     rows(mut v, s, l, away.len(), 56.0, room) { mut v, at, top =>
         let w = s.workspaces[away[at]].clone()
         v.stack_at("row", away[at], ui.Box { h: .Fixed { pt: 56.0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 8.0 } }) { mut v =>

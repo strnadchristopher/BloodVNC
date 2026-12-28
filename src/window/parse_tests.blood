@@ -14,8 +14,8 @@ test "a session list keeps offsets and hidden workspaces" {
     let text = "{\"backend\":\"x\",\"state\":\"locked\",\"monitors\":[{\"id\":1,\"name\":\"A\",\"x\":-1440,\"y\":20,\"width\":1440,\"height\":2560,\"scale\":1.0}],\"workspaces\":[{\"id\":5,\"name\":\"5\",\"monitor\":1,\"visible\":false,\"windows\":2,\"title\":\"Editor\"}]}"
     let got = try { sessions(std.bytes.of_str(text))? } catch { _ => { assert false; return } }
     match got {
-        .Sessions { state, monitors, workspaces } => {
-            assert state is .Locked
+        .Sessions { state, view_only, monitors, workspaces } => {
+            assert state is .Locked && !view_only
             assert monitors[0].x == -1440.0 && monitors[0].height == 2560.0
             assert workspaces[0].id == 5 && !workspaces[0].visible && workspaces[0].title == "Editor"
         }
@@ -44,4 +44,19 @@ test "a saved machine keeps an unusual port, and the old plain list still reads"
     assert m.id == "7" && m.name == "Studio" && m.address == "192.0.2.4:4000" && m.favorite && m.last == 12
     let old = saved("studio.example") ?? bloodvnc.ui.Machine {}
     assert old.id == "" && old.address == "studio.example"
+}
+
+test "a host that takes no input is view only" {
+    let got = try { sessions(std.bytes.of_str("{\"state\":\"ready\",\"input\":false,\"monitors\":[]}"))? } catch { _ => { assert false; return } }
+    match got { .Sessions { view_only, .. } => assert view_only, _ => assert false }
+}
+
+test "without sharing the tray offers only the window and Quit" {
+    let s = bloodvnc.ui.State { can_share: false }
+    assert tray_menu(s) == "{\"status\":\"idle\",\"items\":[{\"id\":1,\"text\":\"Open BloodVNC\"},{\"id\":0},{\"id\":4,\"text\":\"Quit\"}]}"
+}
+
+test "a driver that can't draw is told apart from harmless remarks" {
+    assert cannot_draw("ui wgpu error (2): Validation Error")
+    assert !cannot_draw("libEGL warning: something")
 }

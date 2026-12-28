@@ -1,0 +1,71 @@
+/// Pictures of words for places without a drawing library: the "someone is connected" sign and the
+/// message shown when the app window can't draw.
+namespace bloodvnc.core
+
+/// The sign, at twice normal size.
+pub fn sign_picture(who: str) -> BarPicture {
+    let b = bar_new(false, 0, 0)
+    let line = "$who is connected"
+    let w = measure(b, line) + 44.0
+    let c = canvas(w, 32.0, 2.0)
+    // A rim lighter than the fill, so it shows on dark and light desktops alike.
+    block(mut c, 0.0, 0.0, w, 32.0, 16.0, 0x5a)
+    block(mut c, 1.0, 1.0, w - 2.0, 30.0, 15.0, 0x1f)
+    c.red = true
+    block(mut c, 14.0, 12.0, 8.0, 8.0, 4.0, 0)
+    c.red = false
+    write(mut c, b, line, 30.0, 20.5, 0xf1)
+    BarPicture { x: 0, y: 0, w: c.w.to_u32(), h: c.h.to_u32(), data: c.data }
+}
+
+/// Why the app window can't draw.
+@derive(Copy, Eq)
+pub enum NoWindow { NoDriver, BadDriver }
+
+/// What to say about it, a heading first.
+pub fn notice_lines(why: NoWindow, windows: bool) -> Vec<str> {
+    if windows { return ["BloodVNC can't open its window", "Update this computer's graphics driver, then open BloodVNC again."] }
+    match why {
+        .NoDriver => ["BloodVNC can't open its window", "It needs a Vulkan graphics driver. Install one, then open BloodVNC again.", "On Debian, Ubuntu and Fedora the package is mesa-vulkan-drivers.", "To connect without the window, run: bloodvnc view ADDRESS"]
+        .BadDriver => ["BloodVNC can't draw its window", "This computer's graphics driver lacks something BloodVNC needs.", "Update the driver, then open BloodVNC again.", "To connect without the window, run: bloodvnc view ADDRESS"]
+    }
+}
+
+priv fn notice_picture(lines: [str], w: i32, h: i32, scale: f32) -> BarPicture {
+    let b = bar_new(false, w, h)
+    let c = canvas(w.to_f32() / scale, h.to_f32() / scale, scale)
+    block(mut c, -2.0, -2.0, w.to_f32() / scale + 4.0, h.to_f32() / scale + 4.0, 0.0, 0x13)
+    for i in 0..lines.len() { if i == 0 { write(mut c, b, lines[0], 32.0, 52.0, 0xf1, 20.0) } else { write(mut c, b, lines[i], 32.0, 64.0 + i.to_f32() * 24.0, 0xc4) } }
+    BarPicture { x: 0, y: 0, w: c.w.to_u32(), h: c.h.to_u32(), data: c.data }
+}
+
+/// Shows the message until it is closed. The viewer's window can draw where the app window can't. False when it can't either.
+pub fn notice_run(why: NoWindow) -> bool needs { std.sys.Clock, Native } {
+    let lines = notice_lines(why, std.os.target() is .Windows)
+    let handle: Vec<u64> = [0]
+    let w: i32 = 560
+    let h: i32 = 48 + 24 * (lines.len().to_i32() + 1)
+    let scale: f32 = 1.0
+    if Native.view_open(ViewConfig { width: w.to_u32(), height: h.to_u32() }, b"BloodVNC", mut handle.slice_mut(0, 1)) < 0 { return false }
+    let window = handle[0]
+    let events = Vec.filled<ViewEvent>(16, ViewEvent {})
+    let fresh = true
+    let open = true
+    while open {
+        if fresh {
+            let p = notice_picture(lines, w, h, scale)
+            let _ = Native.view_overlay(window, 0, 0, p.w, p.h, p.data)
+            fresh = false
+        }
+        let n = Native.view_poll(window, 1000, mut events.items.slice_mut(0, 16))
+        if n < 0 { open = false; continue }
+        for i in 0..n.to_u64() {
+            let e = events[i]
+            if e.kind == 2 && e.a > 0 && e.b > 0 { w = e.a; h = e.b; scale = if e.c > 0 { e.c.to_f32() / 1000.0 } else { 1.0 }; fresh = true }
+            // Escape, Enter or Space.
+            if e.kind == 3 || (e.kind == 6 && e.a == 3) || (e.kind == 1 && e.in_kind == 4 && e.in_value == 1 && (e.in_code == 41 || e.in_code == 40 || e.in_code == 44)) { open = false }
+        }
+    }
+    let _ = Native.view_close(window)
+    true
+}

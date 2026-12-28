@@ -167,23 +167,23 @@ priv fn item(b: Bar, x: f32, y: f32) -> u8 {
     if y < 0.0 || y >= ROW || at < 0.0 { 0 } else if at < ROW { 1 } else if at < ROW + CAPTURE_W { 2 } else if at < ROW * 2.0 + CAPTURE_W { 3 } else { 0 }
 }
 
-priv fn measure(b: Bar, line: str) -> f32 {
+priv fn measure(b: Bar, line: str, size: f32 = LETTERS) -> f32 {
     let dots: i32 = 0
     for i in 0..line.len() { dots += step_of(b, line.byte(i)) }
-    dots.to_f32() * LETTERS / EM
+    dots.to_f32() * size / EM
 }
 
 priv fn step_of(b: Bar, c: u8) -> i32 { for g in b.glyphs { if g.code == c { return g.step } }; EM_SPACE }
 
-priv struct Canvas { w: u64, h: u64, scale: f32, data: Vec<u8> }
+priv struct Canvas { w: u64, h: u64, scale: f32, data: Vec<u8>, red: bool = false }
 
-/// Lays grey `ink` over a pixel with `part` coverage.
+/// Lays grey `ink`, or the red while `red` is set, over a pixel with `part` coverage.
 priv fn dab(mut c: Canvas, x: u64, y: u64, ink: u8, part: f32) {
     if part <= 0.0 { return }
     let p = (y * c.w + x) * 4
     let k: f32 = if part > 1.0 { 1.0 } else { part }
     for i in 0..4 {
-        let to: f32 = if i == 3 { 255.0 } else { ink.to_f32() }
+        let to: f32 = if i == 3 { 255.0 } else if c.red { [74.0f32, 52.0f32, 224.0f32][i] } else { ink.to_f32() }
         c.data[p + i] = (to * k + c.data[p + i].to_f32() * (1.0 - k) + 0.5).to_u8()
     }
 }
@@ -228,8 +228,8 @@ priv fn stroke(mut c: Canvas, ax: f32, ay: f32, bx: f32, by: f32, ink: u8) {
 priv fn nibble(b: u8) -> u8 { if b >= 97 { b - 87 } else { b - 48 } }
 
 /// Text from `x` with its baseline at `y`, in points. Each pixel averages the dots it covers.
-priv fn write(mut c: Canvas, b: Bar, line: str, x: f32, y: f32, ink: u8) {
-    let per = EM / (LETTERS * c.scale)
+priv fn write(mut c: Canvas, b: Bar, line: str, x: f32, y: f32, ink: u8, size: f32 = LETTERS) {
+    let per = EM / (size * c.scale)
     // A whole pixel for the baseline keeps the letters sharp.
     let base = std.f32.round(y * c.scale)
     let pen: i32 = 0

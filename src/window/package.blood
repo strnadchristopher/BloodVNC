@@ -4,6 +4,7 @@ Package {
     name: "bloodvnc.window"
     version: "0.1.0"
     entry: "bloodvnc.window.main"
+    ffi: Ffi { symbols: ["pipe", "dup", "dup2"] }
     caps: [.Clock, .Env, .Net, .Process]
     deps: [
         Dep { name: "bloodvnc.ui", allow_ffi: true }

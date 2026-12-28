@@ -59,6 +59,17 @@ pub fn saved(line: str) -> Option<bloodvnc.ui.Machine> {
     } catch { _ => .None }
 }
 
+/// One line of `devices --json`.
+pub fn device(line: str) -> Option<bloodvnc.ui.Device> {
+    if !std.text.starts_with(line, "{") { return .None }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(line))
+        let id = c.str_or("id", "")?
+        let last = c.i64_or("last", 0)?
+        if id == "" { .None } else { .Some(bloodvnc.ui.Device { id, name: c.str_or("name", "")?, last: if last > 0 { last.to_u64() } else { 0 } }) }
+    } catch { _ => .None }
+}
+
 /// Reads `bv_host_sessions` JSON.
 pub fn sessions(text: [u8]) -> bloodvnc.ui.Net fails { std.json.Bad } {
     let c = std.json.Cursor.new(text)
@@ -89,15 +100,15 @@ pub fn sessions(text: [u8]) -> bloodvnc.ui.Net fails { std.json.Bad } {
             })
         }
     }
-    .Sessions { state, monitors, workspaces }
+    .Sessions { state, view_only: !c.bool_or("input", true)?, monitors, workspaces }
 }
 
 /// The tray's menu. The numbers come back when a person picks a line.
 pub fn tray_menu(s: bloodvnc.ui.State) -> str {
-    let share = if s.sharing { "Stop sharing" } else { "Share this computer" }
+    let share = if s.can_share { "{\"id\":2,\"text\":\"${if s.sharing { "Stop sharing" } else { "Share this computer" }}\"}" } else { "" }
     let status = if s.peers.len() > 0 { "connected" } else { "idle" }
     let kick = if s.peers.len() > 0 { ",{\"id\":3,\"text\":\"Disconnect ${quoted(s.peers[0].name)}\"}" } else { "" }
-    "{\"status\":\"$status\",\"items\":[{\"id\":1,\"text\":\"Open BloodVNC\"},{\"id\":0},{\"id\":2,\"text\":\"$share\"}$kick,{\"id\":0},{\"id\":4,\"text\":\"Quit\"}]}"
+    "{\"status\":\"$status\",\"items\":[{\"id\":1,\"text\":\"Open BloodVNC\"},{\"id\":0},$share$kick${if s.can_share { ",{\"id\":0}," } else { "" }}{\"id\":4,\"text\":\"Quit\"}]}"
 }
 
 /// Another computer chose this name, so it can't be allowed to end the string early.

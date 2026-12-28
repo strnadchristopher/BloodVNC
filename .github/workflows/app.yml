@@ -41,6 +41,8 @@ jobs:
           tar xzf "$n.tar.gz"
           "$n/xwin" --accept-license splat --output "$RUNNER_TEMP/sdk"
           echo "BVNC_WINSDK=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - name: Packages
+        run: ~/.local/blood-0.0.25/blood pkg fetch
       - run: tools/build-windows.sh
       - uses: actions/upload-artifact@v4
         with:

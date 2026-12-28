@@ -1,4 +1,4 @@
 Workspace {
-    members: ["src/core", "src/app"]
+    members: ["src/core", "src/app", "src/ui", "src/window", "src/ui/preview"]
     toolchain: "0.0.25"
 }

@@ -6,6 +6,7 @@ const USAGE: str = "BloodVNC 0.1.0
   bloodvnc host                         share this computer
   bloodvnc code                         make a two-minute pairing code for this computer
   bloodvnc pair ADDRESS CODE            pair with another computer
+  bloodvnc hosts                        list the computers this one is paired with
   bloodvnc list ADDRESS                 show its monitors and workspaces
   bloodvnc view ADDRESS [options]       open its screen
 
@@ -20,7 +21,8 @@ Options for view
   --port N                              default 47820
 "
 
-struct Problem { text: str }
+/// `code` is the exit status. The app window reads it, so keep the numbers in `explain` stable.
+struct Problem { text: str, code: u8 = 1 }
 
 priv fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
 
@@ -65,7 +67,8 @@ priv fn options(args: [str]) -> bloodvnc.core.ViewOptions fails { Problem } {
 }
 
 priv fn explain(e: bloodvnc.core.ViewError) -> Problem needs { bloodvnc.core.Native } {
-    Problem { text: match e {
+    let code: u8 = match e { .Unreachable => 10, .HostChanged => 11, .NotPaired => 12, .WrongCode => 13, .Busy => 14, .Lost => 15, .Window => 16 }
+    Problem { code, text: match e {
         .Unreachable => "No answer from that computer. Is BloodVNC running there?",
         .HostChanged => "That address now belongs to a different computer, so BloodVNC stopped. Pair again only if you expected this.",
         .NotPaired => "This device isn't paired with that computer yet.",
@@ -89,6 +92,10 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
             let g = bloodvnc.core.gate_new()
             defer bloodvnc.core.gate_drop(move g)
             try { bloodvnc.core.host_serve(g, dir, secret, std.sys.SocketAddr.unspecified(port))? } catch { _ => fail Problem { text: "Port $port is already in use" } }
+        }
+        "hosts" => {
+            let all_known = bloodvnc.core.known(dir, "hosts")
+            for i in 0..all_known.len() { say(all_known[all_known.len() - 1 - i].name) }
         }
         "code" => {
             let code = try { bloodvnc.core.pairing_open(dir)? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
@@ -117,6 +124,6 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
 pub fn main() -> u8 needs { std.sys.Host } {
     provide { std.tasks.PoolTasks, std.os.Libc, bloodvnc.core.Sodium, bloodvnc.core.Native } {
         let args = std.os.args()
-        try { run(args)?; 0 } catch { Problem { text } => { std.sys.Stdio.eprintln(text); 1 } }
+        try { run(args)?; 0 } catch { Problem { text, code } => { std.sys.Stdio.eprintln(text); code } }
     }
 }

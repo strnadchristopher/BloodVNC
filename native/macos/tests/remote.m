@@ -118,9 +118,8 @@ static void play(void) {
     then(0.5, ^{ SAY("the bar's capture button"); bar(NSEventTypeMouseMoved, 0, 20); });
     then(0.3, ^{ press(0); });
     then(0.6, ^{ shot(@"bar-captured"); chord(kVK_ANSI_Z); });
-    then(0.4, ^{ shot(@"bar-released"); SAY("move over the picture after the release"); });
-    for (int i = 0; i < 40; i++) then(0.01, ^{ click(NSEventTypeMouseMoved, 0.2 + i * 0.015, 0.8); });
-    then(1.5, ^{ SAY("click, then type hello"); click(NSEventTypeMouseMoved, 0.25, 0.25); click(NSEventTypeLeftMouseDown, 0.25, 0.25); click(NSEventTypeLeftMouseUp, 0.25, 0.25); });
+    then(0.4, ^{ shot(@"bar-released"); });
+    then(0.5, ^{ SAY("click, then type hello"); click(NSEventTypeMouseMoved, 0.25, 0.25); click(NSEventTypeLeftMouseDown, 0.25, 0.25); click(NSEventTypeLeftMouseUp, 0.25, 0.25); });
     then(0.5, ^{ tap(kVK_ANSI_H), tap(kVK_ANSI_E), tap(kVK_ANSI_L), tap(kVK_ANSI_L), tap(kVK_ANSI_O); });
     then(0.5, ^{ shot(@"free"); });
     then(0.2, ^{ SAY("copy on the Mac"); [g_board clearContents]; [g_board setString:@"from the Mac \u2713" forType:NSPasteboardTypeString]; });
@@ -131,6 +130,9 @@ static void play(void) {
     then(0.5, ^{ SAY("click while captured"); click(NSEventTypeLeftMouseDown, 0.9, 0.9); click(NSEventTypeLeftMouseUp, 0.9, 0.9); });
     then(0.5, ^{ shot(@"captured"); SAY("hold W and the left button, then shortcut Z"); key(kVK_ANSI_W, 0, YES); click(NSEventTypeLeftMouseDown, 0.5, 0.5); });
     then(0.5, ^{ chord(kVK_ANSI_Z); });
+    // The game holds the pointer by now, so any position that got through would turn its view.
+    then(0.5, ^{ SAY("move over the picture after the release"); });
+    for (int i = 0; i < 40; i++) then(0.01, ^{ click(NSEventTypeMouseMoved, 0.2 + i * 0.015, 0.8); });
     then(1, ^{ shot(@"released"); chord(kVK_ANSI_Z); });
     then(1, ^{ SAY("hold W, then another app takes focus"); key(kVK_ANSI_W, 0, YES); });
     then(0.5, ^{ [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidResignActiveNotification object:NSApp]; });

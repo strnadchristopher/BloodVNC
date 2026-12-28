@@ -7,7 +7,7 @@
     <key>CFBundleName</key>
     <string>BloodVNC</string>
     <key>CFBundleExecutable</key>
-    <string>bloodvnc</string>
+    <string>bloodvnc-window</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

@@ -48,7 +48,7 @@ size=$(du -sk "$root" | cut -f1); glibc=$(objdump -T "$root"/usr/bin/* | grep -o
 # Arch
 printf '%s\n' "pkgname = bloodvnc" "pkgbase = bloodvnc" "pkgver = $version-1" "pkgdesc = See and control your other computers" \
     "url = https://github.com/strnadchristopher/BloodVNC" "builddate = $(date +%s)" "packager = BloodVNC" "size = $((size * 1024))" "arch = x86_64" \
-    "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
+    "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "depend = vulkan-driver" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
 cat > "$root/.INSTALL" <<'I'
 # The optional login-screen service runs its own copy of the program: keep it current, and take it along on removal.
 post_upgrade() { /usr/bin/bloodvnc --bv-service update || true; }
@@ -61,7 +61,7 @@ rm "$root/.PKGINFO" "$root/.MTREE" "$root/.INSTALL"
 # Debian and Ubuntu
 mkdir -p "$root/DEBIAN" "$root/usr/share/doc/bloodvnc"; mv "$root/usr/share/licenses/bloodvnc/LICENSE" "$root/usr/share/doc/bloodvnc/copyright"; mv "$root/usr/share/licenses/bloodvnc/THIRD-PARTY.txt" "$root/usr/share/doc/bloodvnc/"; rm -r "$root/usr/share/licenses"
 printf '%s\n' "Package: bloodvnc" "Version: $version" "Architecture: amd64" "Maintainer: BloodVNC <noreply@github.com>" "Installed-Size: $size" \
-    "Depends: libc6 (>= $glibc), libgcc-s1, libxcb1, libxcb-shm0, libxcb-damage0, libxcb-xfixes0, libxcb-randr0, libxcb-xtest0, libxcb-xinput0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libegl1, libgles2, libgbm1, libfontconfig1, libfreetype6, libharfbuzz0b, libdbus-1-3, libvulkan1" "Recommends: libva2, libva-drm2, mesa-vulkan-drivers, libpipewire-0.3-0t64 | libpipewire-0.3-0" "Section: net" "Priority: optional" \
+    "Depends: libc6 (>= $glibc), libgcc-s1, libxcb1, libxcb-shm0, libxcb-damage0, libxcb-xfixes0, libxcb-randr0, libxcb-xtest0, libxcb-xinput0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libegl1, libgles2, libgbm1, libfontconfig1, libfreetype6, libharfbuzz0b, libdbus-1-3, libvulkan1, mesa-vulkan-drivers | vulkan-icd" "Recommends: libva2, libva-drm2, libpipewire-0.3-0t64 | libpipewire-0.3-0" "Section: net" "Priority: optional" \
     "Homepage: https://github.com/strnadchristopher/BloodVNC" "Description: See and control your other computers" > "$root/DEBIAN/control"
 cat > "$root/DEBIAN/postinst" <<'I'
 #!/bin/sh

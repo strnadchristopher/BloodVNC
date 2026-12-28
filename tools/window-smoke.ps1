@@ -52,6 +52,38 @@ $cpu = (Get-Process -Id $win.Id).CPU; Start-Sleep 10; $win.Refresh()
 "idle window: $([math]::Round((Get-Process -Id $win.Id).CPU - $cpu, 3)) CPU seconds in 10 s, $([int]($win.WorkingSet64 / 1MB)) MB"
 $win.CloseMainWindow() | Out-Null; Start-Sleep 3
 Check 'closing the window ends it' $win.HasExited
-Stop-Process $win, $server -Force -ErrorAction SilentlyContinue
+
+# First meeting: a computer that has never paired, a wrong code, then the right one. All typed in the window.
+New-Item -ItemType Directory -Force n | Out-Null
+$env:BLOODVNC_DATA = "$PWD\h"; $code = (& .\bloodvnc.exe code | Out-String) -replace '\D', ''
+Check 'host gives an 8 digit code' ($code.Length -eq 8)
+$env:BLOODVNC_DATA = "$PWD\n"
+$new = Start-Process "$PWD\bloodvnc-window.exe" -PassThru -RedirectStandardError out\w-new-err.txt
+Start-Sleep 6; $new.Refresh(); [W]::SetForegroundWindow($new.MainWindowHandle) | Out-Null; Start-Sleep 1
+[System.Windows.Forms.SendKeys]::SendWait('127.0.0.1{ENTER}'); Start-Sleep 4; Shot 'w5-pair'
+$wrong = '{0:D8}' -f (([int]$code + 1) % 100000000)
+[System.Windows.Forms.SendKeys]::SendWait("$wrong{ENTER}"); Start-Sleep 4; Shot 'w6-wrong-code'
+Check 'a wrong code does not pair' (-not (& .\bloodvnc.exe hosts | Out-String).Contains('127.0.0.1'))
+# A wrong guess uses the code up, so ask for the new one.
+$env:BLOODVNC_DATA = "$PWD\h"; $code = (& .\bloodvnc.exe code | Out-String) -replace '\D', ''; $env:BLOODVNC_DATA = "$PWD\n"
+[System.Windows.Forms.SendKeys]::SendWait("$code{ENTER}"); Start-Sleep 5; Shot 'w7-paired'
+Check 'the right code pairs' ((& .\bloodvnc.exe hosts | Out-String).Contains('127.0.0.1'))
+Stop-Process $new -Force -ErrorAction SilentlyContinue
+
+# Sharing from the window itself, by its switch.
+Stop-Process $server -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+$env:BLOODVNC_DATA = "$PWD\h"
+$share = Start-Process "$PWD\bloodvnc-window.exe" -PassThru -RedirectStandardError out\w-share-err.txt
+Start-Sleep 6; $share.Refresh(); $h = $share.MainWindowHandle; [W]::SetForegroundWindow($h) | Out-Null
+[W]::GetClientRect($h, [ref]$r) | Out-Null
+$p.X = $r.Rt - 69; $p.Y = $r.B - 58; [W]::ClientToScreen($h, [ref]$p) | Out-Null
+[W]::SetCursorPos($p.X, $p.Y) | Out-Null; Start-Sleep -Milliseconds 300
+[W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+Start-Sleep 5; Shot 'w8-sharing'
+$env:BLOODVNC_DATA = "$PWD\v"; & .\bloodvnc.exe list 127.0.0.1 | Out-Null
+Check 'the switch really shares this computer' ($LASTEXITCODE -eq 0)
+$share.CloseMainWindow() | Out-Null; Start-Sleep 4
+Check 'closing the window stops sharing' (@(Get-Process bloodvnc -ErrorAction SilentlyContinue).Count -eq 0)
+Stop-Process $win, $share, $server -Force -ErrorAction SilentlyContinue
 Get-Content out\w-*-err.txt, out\w-host.txt
 exit $bad

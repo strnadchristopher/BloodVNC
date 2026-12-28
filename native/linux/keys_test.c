@@ -1,4 +1,4 @@
-/* Test helper: acts as a person at the current session. usage: keys_test text STRING | key HID... (held together) */
+/* Test helper: acts as a person at the current session. usage: keys_test text STRING | key HID... (held together) | click X Y (pixels) */
 #include "bloodvnc.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +9,15 @@ static void key(uint32_t hid, int down) { bv_host_input(0, &(bv_input){ .type = 
 int main(int argc, char **argv) {
   if (argc < 3 || bv_host_open() < 0) return 1;
   usleep(200000);
-  if (!strcmp(argv[1], "key")) {
+  if (!strcmp(argv[1], "click") && argc > 3) {
+    /* Absolute moves need a stream, so go to the corner and out from there. */
+    bv_input e = { .type = BV_IN_REL_MOVE, .x = -(10000 << 16), .y = -(10000 << 16) };
+    bv_host_input(0, &e, 1); usleep(150000);
+    e.x = atoi(argv[2]) << 16; e.y = atoi(argv[3]) << 16;
+    bv_host_input(0, &e, 1); usleep(150000);
+    e.type = BV_IN_BUTTON; e.code = 1;
+    for (e.value = 1; e.value >= 0; e.value--) { bv_host_input(0, &e, 1); usleep(80000); }
+  } else if (!strcmp(argv[1], "key")) {
     for (int i = 2; i < argc; i++) key((uint32_t)strtoul(argv[i], NULL, 0), 1);
     for (int i = argc - 1; i > 1; i--) key((uint32_t)strtoul(argv[i], NULL, 0), 0);
   } else for (const char *p = argv[2]; *p; p++) {

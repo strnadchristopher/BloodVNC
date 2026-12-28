@@ -48,6 +48,18 @@ Capture and encode are one call, as are decode and present, so pixels stay on th
 
 `state` is `ready`, `locked`, `login` or `asleep`. `width` and `height` are what a person sees, after rotation. Leave `workspaces` empty where the system has none.
 
+## What a host can do
+
+After each new stream the host sends `MSG_FEATURES`, a 32-bit mask, and again whenever it changes, such as on a lock screen. A host that never sends it (v0.0.5 and older) has none of them. Only after hearing it does a viewer send the newer messages:
+
+| Message | Body |
+|---|---|
+| `MSG_FEATURES` 19, host to viewer | `u32` mask; bit 0: relative mouse. Ignore unknown bits and extra bytes. |
+| `MSG_INPUT_FLAGS` 20, viewer to host | like `MSG_INPUT`, plus a `u32` of flags per event; bit 0: `BV_IN_NO_POS` |
+| `MSG_CAPTURED` 21, viewer to host | one byte, 1 while the viewer holds its mouse |
+
+Relative moves are added up, never dropped. The viewer frees a captured mouse after 2 seconds without a word from the host, and the host lets go of every key and button after 2 seconds without a word from a captured viewer.
+
 ## Latency rules
 
 1. Nothing queues frames. `bv_host_stream_next` captures the newest picture when it's called, and the host calls it again only when the network has room.

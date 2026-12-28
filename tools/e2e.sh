@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 bin=$PWD/build/bin/bloodvnc; dir=$(mktemp -d); port=${PORT:-47999}; failed=0
 mkdir "$dir/h" "$dir/v"
-start() { BLOODVNC_DATA=$dir/h "$bin" host --port "$port" >"$dir/host.log" 2>&1 & host=$!; for _ in $(seq 100); do grep -q Sharing "$dir/host.log" && return; sleep 0.1; done; echo "FAIL  host did not start"; cat "$dir/host.log"; exit 1; }
+start() { : >"$dir/host.log"; BLOODVNC_DATA=$dir/h "$bin" host --port "$port" >>"$dir/host.log" 2>&1 & host=$!; for _ in $(seq 100); do grep -q Sharing "$dir/host.log" && return; sleep 0.1; done; echo "FAIL  host did not start"; cat "$dir/host.log"; exit 1; }
 stop() { kill "$host" 2>/dev/null; wait "$host" 2>/dev/null; }
 trap 'stop; rm -rf "$dir"' EXIT
 code() { BLOODVNC_DATA=$dir/h "$bin" code; }
@@ -42,6 +42,26 @@ BV_STUB_FRAMES=100000 LIMIT=16 viewer view 127.0.0.1 --stats >"$dir/again.log" &
 sleep 4; kill -9 "$host"; wait "$host" 2>/dev/null; before=$(wc -l <"$dir/again.log"); sleep 2; start; wait $again
 after=$(tail -n +$((before + 2)) "$dir/again.log" | grep -c 'fps [1-9]')
 if ((after >= 2)); then echo "ok    viewer reconnects by itself ($after busy seconds after)"; else echo "FAIL  reconnect"; cat "$dir/again.log"; failed=1; fi
+# Mouse capture. Each of 50 steps moves +3 and -2 and presses once, so the host must see 50 of both.
+quiet() { # name, wanted capture lines, viewer log
+  if [[ $(grep -c "$2" "$3") == 1 ]]; then echo "ok    $1"; else echo "FAIL  $1"; cat "$3"; failed=1; fi
+}
+: >"$dir/host.log"
+BV_STUB_CAPTURE=50 BV_STUB_FRAMES=240 LIMIT=10 viewer view 127.0.0.1 >"$dir/cap.log"
+quiet "capture starts once" "capture 1" "$dir/cap.log"
+if grep -q "rel 50 nopos 50" "$dir/host.log"; then echo "ok    relative moves and clicks arrive whole, and keys go up at the end"; else echo "FAIL  relative input"; grep release "$dir/host.log"; failed=1; fi
+BV_STUB_CAPTURE=50 BV_STUB_FRAMES=100000 LIMIT=9 viewer view 127.0.0.1 >"$dir/cap.log" & again=$!
+sleep 3; kill -STOP "$host"; sleep 3
+quiet "a silent host ends capture" "capture 0" "$dir/cap.log"
+kill -CONT "$host"; wait $again
+: >"$dir/host.log"
+BLOODVNC_DATA=$dir/v BV_STUB_CAPTURE=50 BV_STUB_FRAMES=100000 "$bin" view 127.0.0.1 --port "$port" >"$dir/cap.log" 2>&1 & again=$!
+sleep 3; before=$(wc -l <"$dir/host.log"); kill -STOP $again; sleep 3; tail -n +$((before + 1)) "$dir/host.log" >"$dir/after.log"
+if [[ $(grep -c "stub host: release" "$dir/after.log") == 1 ]] && ! grep -q Disconnected "$dir/after.log"; then echo "ok    a silent captured viewer has its keys let go within 3 seconds"; else echo "FAIL  silent viewer"; cat "$dir/after.log"; failed=1; fi
+kill -CONT $again; kill $again; wait $again 2>/dev/null
+stop; export BV_STUB_RELATIVE=0; start; unset BV_STUB_RELATIVE
+BV_STUB_CAPTURE=50 BV_STUB_FRAMES=120 LIMIT=8 viewer view 127.0.0.1 >"$dir/cap.log"
+if grep -q "capture 1" "$dir/cap.log" || grep -q "rel [1-9]" "$dir/host.log"; then echo "FAIL  capture on a screen that can't"; failed=1; else echo "ok    a screen that can't is never captured"; fi
 stop; rm "$dir/h/device.key"; start
 expect "a changed host key is refused" "different computer" viewer list 127.0.0.1
 for _ in 1 2 3 4 5 6; do viewer pair 127.0.0.1 1 >/dev/null; done

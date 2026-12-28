@@ -131,6 +131,28 @@ test "messages round-trip and bad ones are refused" {
     assert get_cursor(k) is .None
 }
 
+test "relative moves add up, and flags survive the longer layout" {
+    let q: Vec<Input> = []
+    queue_input(mut q, Input { kind: 1, x: 1 })
+    queue_input(mut q, Input { kind: 1, x: 2 })
+    for _i in 0..3 { queue_input(mut q, Input { kind: 7, x: 65536, y: -10 }) }
+    queue_input(mut q, Input { kind: 2, code: 1, value: 1, flags: 1 })
+    queue_input(mut q, Input { kind: 7, x: 5 })
+    assert q.len() == 4
+    assert q[0].x == 2 && q[1].x == 196608 && q[1].y == -30 && q[3].x == 5
+    // A sum that doesn't fit starts another event, so no movement is lost.
+    queue_input(mut q, Input { kind: 7, x: 2147483647 })
+    assert q.len() == 5 && q[3].x == 5 && q[4].x == 2147483647
+
+    let b = std.bytes.Bytes.new()
+    for i in q { put_input_flags(mut b, i) }
+    put_input_flags(mut b, Input { kind: 8 })
+    let got = get_inputs_flags(b)
+    assert got.len() == 5 && got[1].x == 196608 && got[2].flags == 1 && got[3].flags == 0
+    b.push_byte(0)
+    assert get_inputs_flags(b).len() == 0
+}
+
 priv fn v4(a: u8, b: u8, c: u8, d: u8) -> Vec<u8> { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, a, b, c, d] }
 
 test "only local and Tailscale addresses are allowed by default" {

@@ -1,0 +1,8 @@
+build/
+.blood/
+*.o
+*.obj
+*.pdb
+*.log
+third_party/libsodium/
+.DS_Store

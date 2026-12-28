@@ -1,0 +1,35 @@
+# Security design
+
+This describes the intended design. It has had no independent review. The primitives come from [libsodium](https://doc.libsodium.org) 1.0.23. The protocol code that combines them is ours.
+
+## Connection
+
+1. TCP control connection, default port 47820. Handshake: `Noise_XX_25519_ChaChaPoly_SHA256`. Both sides prove possession of a long-term device key, and every session has fresh keys.
+2. The prologue contains the protocol name and version, so a downgrade breaks the handshake.
+3. UDP video uses the same port number. Its keys are derived from the finished handshake, one per direction. Each packet carries a 64-bit counter used as the nonce, and a sliding window rejects replays. An address is used for video only after a valid packet arrives from it.
+4. If UDP doesn't get through, video travels over the control connection.
+
+Nothing about the screen, monitors, windows or user is sent before the client is authorised.
+
+## Pairing
+
+The host shows an 8-digit code for 2 minutes. It works once. After the Noise handshake, both sides run a balanced password-authenticated exchange (CPace construction, ristretto255) bound to the handshake hash, then confirm with a MAC in each direction. Someone in the middle gets one guess per code and learns nothing to test offline. A wrong guess destroys the code. After success each side stores the other's device key.
+
+Later connections need only the device keys. A changed host key is an error, never a prompt to click through. Removing a device ends its sessions.
+
+## Limits
+
+- 5 failed handshakes or pairings per address per minute, 20 in total, then a growing delay.
+- At most 8 unauthenticated connections, each closed after 5 seconds.
+- Every length is checked before memory is reserved.
+
+## Exposure
+
+By default the host accepts peers only from loopback, private and link-local ranges, and Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48. Accepting public addresses is an explicit setting.
+
+## On the host
+
+- A visible sign while anyone is connected.
+- Device keys are stored in a folder only the user can read.
+- Typed keys, clipboard contents, credentials and screen contents are never logged or stored.
+- The login screen, where supported, is the system's own. Credentials pass through as key presses.

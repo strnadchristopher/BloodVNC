@@ -84,7 +84,8 @@ priv fn pairing_take(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock 
 pub fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
 
 /// Serves one local address until the process ends.
-pub fn host_serve(g: Gate, dir: str, secret: [u8], at: std.sys.SocketAddr) needs { std.sys.Stdio, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { std.sys.IoError } {
+/// With `led`, the app window started this and speaks through standard input.
+pub fn host_serve(g: Gate, dir: str, secret: [u8], at: std.sys.SocketAddr, led: bool) needs { std.sys.Stdio, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(at, std.sys.ListenOptions {})?
     defer shut(move listener)
     let udp = std.sys.Net.socket(.V4, .Datagram)?
@@ -96,6 +97,18 @@ pub fn host_serve(g: Gate, dir: str, secret: [u8], at: std.sys.SocketAddr) needs
         accept_loop(g, dir, secret, listener, udp),
         accept_loop(g, dir, secret, listener, udp),
         accept_loop(g, dir, secret, listener, udp),
+        follow(g, led)?,
+    }
+}
+
+/// Obeys the app window: "Disconnect" sends the viewer away for good. Fails once the window has gone, which ends sharing.
+priv fn follow(g: Gate, led: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !led { return }
+    loop {
+        let heard = std.bytes.Bytes.new()
+        if std.sys.Stdio.read_in(mut heard)? == 0 { fail std.sys.io_of(std.os.EPIPE, "<stdin>") }
+        let now = g.viewing.load(.Acquire)
+        if now != 0 && std.text.contains(text_of(heard), "Disconnect") { g.evict.store(now, .Release) }
     }
 }
 

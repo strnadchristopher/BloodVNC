@@ -286,4 +286,5 @@ int32_t bv_wlr_host_stream_stop(uint64_t id) {
   wlr_release(s);
   return 0;
 }
+int32_t bv_wlr_host_features(uint64_t id) { stream *s = wlr_hold(id); if (!s) return 0; wlr_release(s); return BV_FEATURE_RELATIVE; }
 int32_t bv_wlr_host_presence(const uint8_t *who, size_t len) { return bv_set_error(BV_E_UNSUPPORTED, "the tray shows this here"); }

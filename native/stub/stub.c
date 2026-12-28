@@ -76,6 +76,19 @@ int32_t bv_view_poll(uint64_t v, uint32_t ms, bv_event *e, size_t max) {
   const char *want = getenv("BV_STUB_FRAMES");
   nap(ms < 10 ? ms : 10); memset(e, 0, sizeof *e);
   if (shown >= (want ? strtoull(want, 0, 10) : 60)) { e->type = BV_EV_CLOSE; return 1; }
+  /* BV_STUB_EVENTS=FILE plays window events: "TYPE a b c", or "0 MS" to wait. */
+  static FILE *script; static uint64_t resume; int t, a = 0, b = 0, c = 0; char line[128];
+  if (!script && getenv("BV_STUB_EVENTS")) script = fopen(getenv("BV_STUB_EVENTS"), "r");
+  if (script) {
+    static int was; if (captured != was) { was = captured; e->type = BV_EV_CAPTURE; e->a = was; e->b = 4; fprintf(stderr, "stub view: capture %d\n", was); return 1; }
+    if (now() < resume || !fgets(line, sizeof line, script) || sscanf(line, "%d %d %d %d", &t, &a, &b, &c) < 1) return 0;
+    if (!t) { resume = now() + (uint64_t)a * 1000000; return 0; }
+    fprintf(stderr, "stub view: event %d %d %d %d\n", t, a, b, c);
+    if (t == BV_EV_CAPTURE) captured = was = a;
+    e->type = (uint32_t)t; e->a = a; e->b = b; e->c = c;
+    if (t == BV_EV_INPUT) { e->input.type = BV_IN_KEY; e->input.code = (uint32_t)a; e->input.value = b; }
+    return 1;
+  }
   /* BV_STUB_CAPTURE=N: ask for capture until it starts, then send N moves of one count and N clicks, then only keys. */
   uint32_t moves = knob("BV_STUB_CAPTURE", 0);
   static uint32_t sent; static int told;
@@ -95,12 +108,29 @@ int32_t bv_view_poll(uint64_t v, uint32_t ms, bv_event *e, size_t max) {
 int32_t bv_view_set(uint64_t v, uint32_t f) { captured = (f & BV_VIEW_CAPTURE) != 0; return 0; }
 int32_t bv_view_title(uint64_t v, const uint8_t *t, size_t n) { return 0; }
 int32_t bv_view_cursor(uint64_t v, const bv_cursor *c, const uint8_t *b, size_t n) { return 0; }
-int32_t bv_view_overlay(uint64_t v, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *b, size_t n) { return 0; }
+/* BV_STUB_OVERLAY=DIR saves every overlay as DIR/NN.pam. */
+int32_t bv_view_overlay(uint64_t v, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *b, size_t n) {
+  static int k; const char *d = getenv("BV_STUB_OVERLAY"); char p[512];
+  if (!d) return 0;
+  fprintf(stderr, "stub view: overlay %d: %ux%u at %d,%d\n", ++k, w, h, x, y);
+  snprintf(p, sizeof p, "%s/%02d.pam", d, k); FILE *f = w ? fopen(p, "wb") : 0; if (!f) return 0;
+  if (n < (size_t)w * h * 4) { fclose(f); return BV_E_INVALID; }
+  fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", w, h);
+  for (size_t i = 0; i < (size_t)w * h; i++) { const uint8_t *q = b + i * 4; uint8_t o[4] = {0, 0, 0, q[3]}; for (int j = 0; j < 3 && q[3]; j++) o[j] = (uint8_t)(q[2 - j] * 255 / q[3]); fwrite(o, 1, 4, f); }
+  fclose(f); return 0;
+}
 int32_t bv_view_get_stats(uint64_t v, bv_view_stats *o) { memset(o, 0, sizeof *o); o->last_id = shown; o->dropped = bad; o->presented_at_ns = now(); return 0; }
 int32_t bv_view_close(uint64_t v) { fprintf(stderr, "stub view: shown %llu bad %llu\n", (unsigned long long)shown, (unsigned long long)bad); return 0; }
-int32_t bv_shell_tray_open(const uint8_t *t, size_t n) { return BV_E_UNSUPPORTED; }
-int32_t bv_shell_tray_set(const uint8_t *j, size_t n) { return BV_E_UNSUPPORTED; }
-int32_t bv_shell_tray_poll(uint32_t ms) { nap(ms); return 0; }
+/* A tray only when BV_STUB_TRAY names a file: the menu is written there, and a test clicks by writing an id to FILE.click. */
+int32_t bv_shell_tray_open(const uint8_t *t, size_t n) { return getenv("BV_STUB_TRAY") ? 0 : BV_E_UNSUPPORTED; }
+int32_t bv_shell_tray_set(const uint8_t *j, size_t n) { FILE *f = fopen(getenv("BV_STUB_TRAY"), "w"); if (!f) return BV_E_FAIL; fwrite(j, 1, n, f); fclose(f); return 0; }
+int32_t bv_shell_tray_poll(uint32_t ms) {
+  char p[512]; int id = 0; nap(ms); snprintf(p, sizeof p, "%s.click", getenv("BV_STUB_TRAY"));
+  FILE *f = fopen(p, "r"); if (!f) return 0;
+  if (fscanf(f, "%d", &id) != 1) id = 0;
+  fclose(f); if (id) remove(p);
+  return id;
+}
 int32_t bv_shell_tray_close(void) { return 0; }
 int32_t bv_shell_autostart(int32_t a) { return BV_E_UNSUPPORTED; }
 int32_t bv_shell_service(int32_t a) { return 0; }

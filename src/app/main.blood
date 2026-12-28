@@ -85,12 +85,13 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
     match args[0] {
         "host" => {
             let port: u16 = if args.len() == 3 && args[1] == "--port" { number(args[2])?.to_u16() } else { bloodvnc.core.PORT }
+            let led = args.len() == 2 && args[1] == "--led"
             if bloodvnc.core.Native.host_open() < 0 { fail Problem { text: "Can't share this screen: ${bloodvnc.core.native_error()}" } }
             defer bloodvnc.core.Native.host_close()
             let secret = try { bloodvnc.core.device_key(dir)? } catch { _ => fail Problem { text: "Couldn't read this device's key" } }
             let g = bloodvnc.core.gate_new()
             defer bloodvnc.core.gate_drop(move g)
-            try { bloodvnc.core.host_serve(g, dir, secret, std.sys.SocketAddr.unspecified(port))? } catch { _ => fail Problem { text: "Port $port is already in use" } }
+            try { bloodvnc.core.host_serve(g, dir, secret, std.sys.SocketAddr.unspecified(port), led)? } catch { _ => fail Problem { text: "Port $port is already in use" } }
         }
         "hosts" => {
             let all_known = bloodvnc.core.known(dir, "hosts")
@@ -116,6 +117,8 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
             let o = options(args[1..])?
             try { bloodvnc.core.view_run(dir, o)? } catch { e => fail explain(e) }
         }
+        // Started by the app window, which writes the menu to it.
+        "tray" => if !bloodvnc.core.tray_run() { fail Problem { text: "No tray here: ${bloodvnc.core.native_error()}", code: 17 } }
         _ => fail Problem { text: "Unknown command: ${args[0]}" },
     }
 }

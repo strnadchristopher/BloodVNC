@@ -3,12 +3,25 @@ namespace bloodvnc.preview
 
 priv fn sample(name: str) -> bloodvnc.ui.State {
     let s = bloodvnc.ui.State {}
-    s.recents.push(bloodvnc.ui.Machine { name: "studio", address: "studio.example" })
-    s.recents.push(bloodvnc.ui.Machine { name: "laptop", address: "192.0.2.14" })
-    s.recents.push(bloodvnc.ui.Machine { name: "192.0.2.40", address: "192.0.2.40" })
+    s.now = 1_800_000_000
+    let names: Vec<str> = ["Studio", "Laptop", "", "Media", "Workshop", "Render 1", "Render 2", "Front desk", "Garage", "Reception and meeting room upstairs", "Archive", "Build", "Test", "Kiosk", "Kitchen", "Lab", "Spare", "Office", "Travel", "Old desktop"]
+    let machines: Vec<bloodvnc.ui.Machine> = []
+    let n: u64 = if name == "one" { 1 } else if name == "none" { 0 } else if name == "twenty" { 20 } else { 4 }
+    for i in 0..n {
+        machines.push(bloodvnc.ui.Machine {
+            id: "$i", name: names[i].clone(), address: if i == 0 { "studio.example" } else { "192.0.2.${10 + i}" }, favorite: i < 2 && n > 1
+            last: if i == 5 { 0 } else { s.now - 40 - i * i * 50_000 }, online: if i % 3 == 2 { .No } else { .Yes }
+        })
+    }
+    bloodvnc.ui.update(mut s, .Net(.Recents { machines, now: s.now }))
+    if name == "edit" || name == "forget" { bloodvnc.ui.update(mut s, .Edit(0)) }
+    if name == "forget" { bloodvnc.ui.update(mut s, .Forget) }
+    if name == "add" { bloodvnc.ui.update(mut s, .Add) }
+    if name == "filter" { s.address = "re" }
     s.host = "studio"
-    if name == "error" { s.address = "studio"; s.trouble = .Unreachable }
-    if name == "dropped" { s.address = "studio"; s.trouble = .Dropped }
+    if name == "changed" { s.screen = .Changed; s.trouble = .KeyChanged }
+    if name == "error" { s.trouble = .Unreachable }
+    if name == "dropped" { s.trouble = .Dropped }
     if name == "connecting" { s.screen = .Connecting }
     if name == "pair" { s.screen = .Pair; s.code = "48205" }
     if name == "wrong" { s.screen = .Pair; s.trouble = .WrongCode }
@@ -19,7 +32,7 @@ priv fn sample(name: str) -> bloodvnc.ui.State {
         s.share_addresses.push("192.0.2.7")
         if name == "share" { s.share_code = "48205173" } else { s.peers.push(bloodvnc.ui.Peer { id: 1, name: "laptop" }) }
     }
-    if name == "pick" {
+    if name == "pick" || name == "many" {
         s.screen = .Pick
         s.monitors.push(bloodvnc.ui.Monitor { id: 0, name: "DP-1", x: 1440.0, y: 560.0, width: 3440.0, height: 1440.0 })
         s.monitors.push(bloodvnc.ui.Monitor { id: 1, name: "DP-2", x: 0.0, y: 0.0, width: 1440.0, height: 2560.0 })
@@ -29,6 +42,7 @@ priv fn sample(name: str) -> bloodvnc.ui.State {
         s.workspaces.push(bloodvnc.ui.Workspace { id: 3, name: "3", monitor: 2, visible: true })
         s.workspaces.push(bloodvnc.ui.Workspace { id: 5, name: "5", monitor: 0, visible: false, title: "Editor" })
         s.workspaces.push(bloodvnc.ui.Workspace { id: 7, name: "7", monitor: 1, visible: false, title: "Music" })
+        if name == "many" { for i in 8..18 { s.workspaces.push(bloodvnc.ui.Workspace { id: i.to_i64(), name: "$i", monitor: 0, visible: false, title: "Notes, a long window title that should not run out of the row" }) } }
     }
     s
 }
@@ -37,8 +51,9 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let s = sample(std.sys.Env.var("PREVIEW") ?? "home")
     s.light = (std.sys.Env.var("LIGHT") ?? "") == "1"
     provide { ui.WindowHost } {
-        ui.app.run("BloodVNC", 420.0, 640.0, move s, bloodvnc.ui.draw) { mut s, move m, mut _c =>
+        ui.app.run("BloodVNC", 420.0, 640.0, move s, bloodvnc.ui.draw) { mut s, move m, mut c =>
             bloodvnc.ui.update(mut s, move m)
+            bloodvnc.ui.settle(mut s, mut c)
         }
     }
 }

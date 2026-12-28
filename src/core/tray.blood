@@ -1,0 +1,52 @@
+/// The tray icon, run as a child of the app window.
+/// Each line in is a menu for `bv_shell_tray_set`. Each line out is the id a person chose.
+/// It leaves when its input closes, so the icon never outlives the app.
+namespace bloodvnc.core
+
+struct TrayFeed { menu: std.sync.Mutex<str>, open: std.sync.Atomic<bool> }
+
+/// Says "Ready" once an icon can be seen and "Gone" if it is lost. Returns false when this computer has no tray.
+pub fn tray_run() -> bool needs { std.sys.Stdio, std.tasks.Tasks, Native } {
+    let shown = Native.tray_open(b"BloodVNC")
+    if shown < 0 { return false }
+    if shown == 0 { tray_say("Ready") }
+    let feed = TrayFeed { menu: std.sync.Mutex.new<str>(""), open: std.sync.Atomic.new(true) }
+    defer {
+        let TrayFeed { menu, .. } = move feed
+        let _ = std.sync.Mutex.into_inner(move menu)
+    }
+    scope {
+        let reader = fork { tray_read(feed) }
+        while feed.open.load(.Acquire) {
+            let menu = feed.menu.with { mut m => std.mem.replace(mut m, "") }
+            if menu.len() > 0 { let _ = Native.tray_set(menu) }
+            let id = Native.tray_poll(250)
+            // The reader can't be interrupted, so the app has to hang up.
+            if id < 0 { tray_say("Gone"); break }
+            if id > 0 { tray_say("$id") }
+        }
+        let _ = Native.tray_close()
+        std.tasks.Task.cancel(move reader)
+    }
+    true
+}
+
+priv fn tray_say(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$line\n")? } catch { _ => {} } }
+
+/// Keeps only the newest whole line.
+priv fn tray_read(feed: TrayFeed) needs { std.sys.Stdio } {
+    let held = std.bytes.Bytes.new()
+    loop {
+        let n = try { std.sys.Stdio.read_in(mut held)? } catch { _ => 0 }
+        if n == 0 || held.len() > 65536 { break }
+        let text = text_of(held)
+        let end = try { std.text.rfind(text, "\n")? } catch { _ => continue }
+        let whole = text[0..end].clone()
+        let rows = whole.split("\n")
+        let newest = rows[rows.len() - 1].clone()
+        feed.menu.with { mut m => m = newest.clone() }
+        held = std.bytes.Bytes.new()
+        held.push_str(text[end + 1..text.len()])
+    }
+    feed.open.store(false, .Release)
+}

@@ -222,6 +222,7 @@ void bv_login_host_close(void) {
   for (int i = 0; i < MAX_STREAM; i++) { pthread_mutex_lock(&lock); uint64_t id = streams[i] ? streams[i]->id : 0; pthread_mutex_unlock(&lock); if (id) bv_login_host_stream_stop(id); }
 
 }
+int32_t bv_login_host_features(uint64_t id) { return 0; } /* nothing at a login screen needs it */
 int32_t bv_login_host_presence(const uint8_t *who, size_t n) { return 0; }
 
 /* ---- pointer picture ---- */

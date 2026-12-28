@@ -499,7 +499,7 @@ int32_t bv_x11_host_input(uint64_t id, const bv_input *ev, size_t n) {
       if (dx || dy) fake(XCB_MOTION_NOTIFY, 1, dx, dy);
     } else if (e->type == BV_IN_BUTTON && e->code >= 1 && e->code <= 5) {
       uint8_t b = (uint8_t)(e->code > 3 ? e->code + 4 : e->code), bit = (uint8_t)(1 << e->code);
-      if (rw) fake(XCB_MOTION_NOTIFY, 0, px, py);
+      if (rw && !(e->flags & BV_IN_NO_POS)) fake(XCB_MOTION_NOTIFY, 0, px, py);
       if (e->value && !(held_btn & bit)) { fake(XCB_BUTTON_PRESS, b, 0, 0); held_btn |= bit; }
       else if (!e->value && (held_btn & bit)) { fake(XCB_BUTTON_RELEASE, b, 0, 0); held_btn &= (uint8_t)~bit; }
     } else if (e->type == BV_IN_SCROLL) {
@@ -525,4 +525,5 @@ int32_t bv_x11_host_input(uint64_t id, const bv_input *ev, size_t n) {
   pthread_mutex_unlock(&in_lock);
   return 0;
 }
+int32_t bv_x11_host_features(uint64_t id) { stream *s = hold(id); if (!s) return 0; release(s); return BV_FEATURE_RELATIVE; }
 int32_t bv_x11_host_presence(const uint8_t *who, size_t len) { return bv_set_error(BV_E_UNSUPPORTED, "the tray shows this on X11"); }

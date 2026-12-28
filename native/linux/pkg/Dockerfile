@@ -1,5 +1,9 @@
 # Release builds happen on the oldest distribution we support, so the program runs on everything newer.
-FROM ubuntu:24.04
+FROM ubuntu:22.04
+# Blood needs Clang 19; Ubuntu 22.04 stops at 15, so it comes from the LLVM project's own archive.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null \
+ && curl -fsSL --retry 5 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
+ && echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" > /etc/apt/sources.list.d/llvm.list
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
     ca-certificates curl git xz-utils unzip make cmake ninja-build nasm pkg-config python3 clang-19 lld-19 llvm-19 g++ zstd libarchive-tools \
     libva-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev \
@@ -8,6 +12,6 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
     libdbus-1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan-dev libxkbcommon-x11-dev libxcb-cursor-dev libxcb-icccm4-dev libxcb-xkb-dev >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/llvm-19/bin:$PATH CC=clang HOME=/work
-RUN curl -fsSL --retry 5 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/w.zip \
+RUN curl -fsSL --max-time 120 --retry 5 --retry-all-errors https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/w.zip \
     && echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  /tmp/w.zip" | sha256sum -c --quiet \
     && unzip -qo /tmp/w.zip 'include/*' lib/libwgpu_native.a -d /usr/local && chmod -R a+rX /usr/local && rm /tmp/w.zip

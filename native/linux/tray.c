@@ -2,6 +2,7 @@
  * other bars that show StatusNotifier. Messages are answered by hand: sd-bus vtables need a data
  * symbol that run-time loading can't forward. */
 #include "bv_linux.h"
+#include "tray_icons.h"
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -24,21 +25,15 @@ static struct { int id; char text[128]; } items[32]; static int nitems;
 
 static void choose(int id) { if (nchosen < 16) chosen[nchosen++] = id; }
 
-/* A drop: filled red while someone is connected, amber when it needs attention, light grey otherwise. */
-static int put_icon(sd_bus_message *m, int n) {
-  uint8_t px[48 * 48 * 4]; static const uint8_t col[3][3] = { { 226, 226, 230 }, { 232, 52, 62 }, { 245, 166, 35 } };
-  for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) {
-    int in = 0;
-    for (int s = 0; s < 16; s++) {
-      double u = (x + (s % 4 + .5) / 4) / n * 2 - 1, v = (y + (s / 4 + .5) / 4) / n * 2 - 1, r = .56, cy = .3;
-      if (u * u + (v - cy) * (v - cy) <= r * r) in++;
-      else if (v < cy - .2 && v > -.9) { double w = (v + .9) / (cy - .2 + .9) * .52; w *= .55 + .45 * (v + .9) / (cy + .7); if (u > -w && u < w) in++; }
-    }
-    uint8_t *p = px + (y * n + x) * 4; p[0] = (uint8_t)(in * 255 / 16); memcpy(p + 1, col[status], 3);
-  }
+/* The logo's drop: red with a dot while someone is connected, amber when it needs attention, light grey otherwise. */
+static int put_icon(sd_bus_message *m, int n, const uint8_t *idle, const uint8_t *connected) {
+  static const uint8_t col[3][3] = { { 226, 226, 230 }, { 0xe0, 0x34, 0x4a }, { 245, 166, 35 } };
+  uint8_t px[48 * 48 * 4]; const uint8_t *mask = status == 1 ? connected : idle;
+  for (int i = 0; i < n * n; i++) { px[i * 4] = mask[i]; memcpy(px + i * 4 + 1, col[status], 3); }
   TRY(sd_bus_message_open_container(m, 'r', "iiay")); TRY(sd_bus_message_append(m, "ii", n, n));
   TRY(sd_bus_message_append_array(m, 'y', px, (size_t)n * n * 4)); return sd_bus_message_close_container(m);
 }
+#define ICON(m, n) put_icon(m, n, bv_tray_idle_##n, bv_tray_connected_##n)
 static const char *const sni_names[] = { "Category", "Id", "Title", "Status", "IconName", "IconPixmap", "Menu", "ItemIsMenu", "ToolTip", NULL };
 static const char *const menu_names[] = { "Version", "TextDirection", "Status", NULL };
 
@@ -56,7 +51,7 @@ static int put_prop(sd_bus_message *m, const char *p) { /* a variant */
   if (!strcmp(p, "TextDirection")) return sd_bus_message_append(m, "v", "s", "ltr");
   if (strcmp(p, "IconPixmap")) return -ENOENT;
   TRY(sd_bus_message_open_container(m, 'v', "a(iiay)")); TRY(sd_bus_message_open_container(m, 'a', "(iiay)"));
-  TRY(put_icon(m, 24)); TRY(put_icon(m, 48)); TRY(sd_bus_message_close_container(m)); return sd_bus_message_close_container(m);
+  TRY(ICON(m, 16)); TRY(ICON(m, 20)); TRY(ICON(m, 24)); TRY(ICON(m, 32)); TRY(ICON(m, 40)); TRY(ICON(m, 48)); TRY(sd_bus_message_close_container(m)); return sd_bus_message_close_container(m);
 }
 static int properties(sd_bus_message *m, int menu) {
   const char *i, *p; sd_bus_message *r = NULL; int e;
@@ -228,4 +223,3 @@ API int32_t bv_shell_tray_close(void) {
   pthread_mutex_unlock(&lock);
   return 0;
 }
-/* The login-screen service isn't built yet: say so rather than pretend. */

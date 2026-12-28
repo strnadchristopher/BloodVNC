@@ -75,7 +75,9 @@ API int32_t bv_host_open(void) {
   return r;
 }
 #define NEED if (!cur) return bv_set_error(BV_E_INVALID, "the host isn't open")
-API void bv_host_close(void) { if (cur) cur->close(); cur = NULL; }
+/* Named here, not in sign.c, so the weak fallback in common/runtime.c can never win over it. */
+API int32_t bv_host_sign(uint32_t w, uint32_t h, const uint8_t *bgra, size_t len) { return bv_linux_sign(w, h, bgra, len); }
+API void bv_host_close(void) { bv_linux_sign(0, 0, NULL, 0); if (cur) cur->close(); cur = NULL; }
 API int32_t bv_host_sessions(uint8_t *b, size_t c) { NEED; return cur->sessions(b, c); }
 API int32_t bv_host_sessions_wait(uint32_t t) { NEED; return cur->sessions_wait(t); }
 API int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { NEED; return cur->start(c, s); }

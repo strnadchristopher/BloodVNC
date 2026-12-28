@@ -1,5 +1,5 @@
 // Captures this desktop through bv_host_* and prints timings. Test machines only: it can move the pointer.
-//   hosttest SECONDS [OUT.h264] [input|rel]
+//   hosttest SECONDS [OUT.h264] [input|rel|hold]
 #include "../common.h"
 #include <stdlib.h>
 
@@ -111,6 +111,11 @@ int main(int c, char **v) {
     printf("stop %s\n", bad ? "FAIL" : "PASS");
     bv_host_close();
     return bad;
+  }
+
+  if (c > 3 && !strcmp(v[3], "hold")) { // to be killed meanwhile
+    send(s, BV_IN_BUTTON, 5, 0, 0, 1, BV_IN_NO_POS); send(s, BV_IN_KEY, 0x69, 0, 0, 1, 0); send(s, BV_IN_KEY, 0x1a, 0, 0, 1, 0); send(s, BV_IN_KEY, 0xe5, 0, 0, 1, 0); send(s, BV_IN_KEY, 0xe4, 0, 0, 1, 0); // also W, right Shift, right Ctrl
+    printf("holding\n"); fflush(stdout);
   }
 
   static uint8_t buf[8 << 20];

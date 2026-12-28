@@ -479,6 +479,27 @@ void release_everything() { // g_ilock held
   g_rel_x = g_rel_y = 0;
 }
 
+// Windows keeps simulated keys down when the program that pressed them is killed. The next host lets them go.
+void release_leftovers() {
+  if (!join_input_desktop()) return;
+  static const struct { int vk; DWORD up, data; } buttons[] = {{VK_LBUTTON, MOUSEEVENTF_LEFTUP, 0}, {VK_RBUTTON, MOUSEEVENTF_RIGHTUP, 0}, {VK_MBUTTON, MOUSEEVENTF_MIDDLEUP, 0}, {VK_XBUTTON1, MOUSEEVENTF_XUP, XBUTTON1}, {VK_XBUTTON2, MOUSEEVENTF_XUP, XBUTTON2}};
+  for (auto &b : buttons) if (GetAsyncKeyState(b.vk) < 0) {
+    INPUT i = {};
+    i.type = INPUT_MOUSE; i.mi.dwFlags = b.up; i.mi.mouseData = b.data;
+    SendInput(1, &i, sizeof i);
+  }
+  bool tapped = false;
+  for (int vk = 8; vk < 255; vk++) {
+    if ((vk >= VK_SHIFT && vk <= VK_MENU) || GetAsyncKeyState(vk) >= 0) continue; // the left and right ones follow
+    if (!tapped) { tap_nothing(); tapped = true; }
+    UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    INPUT i = {};
+    i.type = INPUT_KEYBOARD; i.ki.wVk = (WORD)vk; i.ki.wScan = (WORD)(sc & 0xff);
+    i.ki.dwFlags = KEYEVENTF_KEYUP | (sc >> 8 ? KEYEVENTF_EXTENDEDKEY : 0);
+    SendInput(1, &i, sizeof i);
+  }
+}
+
 // ---- The sign that someone is connected, and display change notices ----------------------------
 
 struct Sign {
@@ -582,6 +603,7 @@ extern "C" int32_t bv_host_open(void) {
   g_sign.thread = CreateThread(nullptr, 64 << 10, sign_main, ready, 0, nullptr);
   if (g_sign.thread) WaitForSingleObject(ready, 3000);
   CloseHandle(ready);
+  release_leftovers();
   return g_sign.thread ? 0 : bvw_fail(BV_E_FAIL, "could not start the host");
 }
 

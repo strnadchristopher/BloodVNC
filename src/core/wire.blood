@@ -28,6 +28,7 @@ pub const FRAG_DATA: u64 = PACKET_PAYLOAD - FRAG_HEADER
 pub const FRAG_MAX: u64 = 8192
 pub const PKT_HELLO: u8 = 1
 pub const PKT_VIDEO: u8 = 2
+pub const PKT_AGAIN: u8 = 3
 
 pub fn put_frame(mut b: std.bytes.Bytes, f: Frame) {
     b.push_u64_le(f.id)
@@ -138,55 +139,152 @@ pub fn fragment(epoch: u32, id: u64, index: u64, blob: [u8]) -> std.bytes.Bytes 
     b
 }
 
-/// A frame whose pieces are still arriving.
-pub struct Partial { priv epoch: u32, priv id: u64, priv count: u64, priv got: u64, priv have: Vec<bool>, priv blob: Vec<u8>, priv size: u64 }
+/// A frame whose pieces are still arriving. `count` is 0 while nothing but its absence is known.
+pub struct Partial { priv id: u64, priv count: u64, priv got: u64, priv have: Vec<bool>, priv blob: Vec<u8>, priv size: u64, priv born: u64, priv touched: u64, priv asked: u64 }
 
-/// Puts frames back together. Holds two at most, so late pieces of the previous frame still count.
-pub struct Assembler { priv parts: Vec<Partial>, priv epoch: u32, priv done: u64 }
+/// Puts frames back together and hands out only ones the decoder can use.
+pub struct Assembler { priv parts: Vec<Partial>, priv epoch: u32, priv done: u64, priv shown: Vec<u64> }
 
-pub struct Whole { epoch: u32, blob: Vec<u8> }
+/// Frames held while an earlier one is repaired.
+const HOLD_MAX: u64 = 40
 
-pub fn assembler() -> Assembler { Assembler { parts: [], epoch: 0, done: 0 } }
+pub fn assembler() -> Assembler { Assembler { parts: [], epoch: 0, done: 0, shown: [] } }
 
-/// Takes one decrypted video datagram and returns the frame it completes.
-pub fn assemble(mut a: Assembler, data: [u8]) -> Option<Whole> {
-    if data.len() <= FRAG_HEADER || data[0] != PKT_VIDEO { return .None }
+pub fn last_shown(a: Assembler) -> u64 { if a.shown.len() > 0 { a.shown[a.shown.len() - 1] } else { 0 } }
+pub fn current_epoch(a: Assembler) -> u32 { a.epoch }
+
+/// The decoder lost its state, so only a key frame will do.
+pub fn forget_shown(mut a: Assembler) { a.shown = [] }
+
+priv fn blank(id: u64, now: u64) -> Partial { Partial { id, count: 0, got: 0, have: [], blob: [], size: 0, born: now, touched: now, asked: 0 } }
+
+/// Finds or makes the slot for a frame, or refuses one that is too old.
+priv fn slot_for(mut a: Assembler, epoch: u32, id: u64, now: u64) -> Option<u64> {
+    if epoch < a.epoch { return .None }
+    if epoch > a.epoch { a.epoch = epoch; a.done = 0; a.parts = []; a.shown = [] }
+    if id <= a.done { return .None }
+    for i in 0..a.parts.len() { if a.parts[i].id == id { return .Some(i) } }
+    if a.parts.len() >= HOLD_MAX * 2 { return .None }
+    a.parts.push(blank(id, now))
+    .Some(a.parts.len() - 1)
+}
+
+/// Takes one decrypted video datagram. True when it completes a frame.
+pub fn accept_piece(mut a: Assembler, data: [u8], now: u64) -> bool {
+    if data.len() <= FRAG_HEADER || data[0] != PKT_VIDEO { return false }
     let r = std.bytes.Reader.new(data[1..])
     let epoch = r.u32_le() ?? 0
     let id = r.u64_le() ?? 0
     let index = (r.u16_le() ?? 0).to_u64()
     let count = (r.u16_le() ?? 0).to_u64()
     let body = data[FRAG_HEADER..]
-    if count == 0 || count > FRAG_MAX || index >= count || epoch < a.epoch { return .None }
-    if index + 1 < count && body.len() != FRAG_DATA { return .None }
-    if body.len() > FRAG_DATA { return .None }
-    if epoch > a.epoch { a.epoch = epoch; a.done = 0; a.parts = [] }
-    if id <= a.done { return .None }
-    let at: Option<u64> = .None
-    for i in 0..a.parts.len() { if a.parts[i].id == id { at = .Some(i) } }
-    if at is .None {
-        if a.parts.len() == 2 {
-            let old: u64 = if a.parts[0].id < a.parts[1].id { 0 } else { 1 }
-            if id < a.parts[old].id { return .None }
-            let gone = a.parts[old].id
-            a.parts.retain { p => p.id != gone }
-        }
-        a.parts.push(Partial { epoch, id, count, got: 0, have: Vec.filled<bool>(count, false), blob: zeros(count * FRAG_DATA), size: 0 })
-        at = .Some(a.parts.len() - 1)
+    if count == 0 || count > FRAG_MAX || index >= count || body.len() > FRAG_DATA { return false }
+    if index + 1 < count && body.len() != FRAG_DATA { return false }
+    let .Some(slot) = slot_for(mut a, epoch, id, now) else { return false }
+    if a.parts[slot].count == 0 {
+        a.parts[slot].count = count
+        a.parts[slot].have = Vec.filled<bool>(count, false)
+        a.parts[slot].blob = zeros(count * FRAG_DATA)
     }
-    let slot = at ?? 0
-    if a.parts[slot].count != count || a.parts[slot].have[index] { return .None }
+    if a.parts[slot].count != count || a.parts[slot].have[index] { return false }
     a.parts[slot].have[index] = true
     a.parts[slot].got += 1
+    a.parts[slot].touched = now
     let from = index * FRAG_DATA
-    let to = from + body.len()
     for i in 0..body.len() { a.parts[slot].blob[from + i] = body[i] }
-    if index + 1 == count { a.parts[slot].size = to }
-    if a.parts[slot].got < count { return .None }
-    let whole = try { a.parts.remove(slot)? } catch { _ => return .None }
-    a.done = id
-    a.parts.retain { p => p.id > id }
-    let Partial { blob, size, .. } = move whole
+    if index + 1 == count { a.parts[slot].size = from + body.len() }
+    a.parts[slot].got == count
+}
+
+/// Takes a frame that arrived in one piece, over TCP.
+pub fn accept_whole(mut a: Assembler, epoch: u32, blob: [u8], now: u64) {
+    let .Some(f) = get_frame(blob) else { return }
+    let .Some(slot) = slot_for(mut a, epoch, f.id, now) else { return }
+    a.parts[slot].count = 1
+    a.parts[slot].got = 1
+    a.parts[slot].blob = std.slice.to_vec(blob)
+    a.parts[slot].size = blob.len()
+}
+
+priv fn whole(p: Partial) -> bool { p.count > 0 && p.got == p.count }
+
+/// The newest frame the decoder can show now. Older ones are dropped with it.
+pub fn take_frame(mut a: Assembler) -> Option<Vec<u8>> {
+    let best: Option<u64> = .None
+    let best_id: u64 = 0
+    let key = false
+    for i in 0..a.parts.len() {
+        if !whole(a.parts[i]) || a.parts[i].id <= best_id { continue }
+        let .Some(f) = get_frame(a.parts[i].blob[0..a.parts[i].size]) else { continue }
+        if f.id != a.parts[i].id { continue }
+        let is_key = f.flags & 1 != 0
+        let usable = is_key
+        for id in a.shown { if (id & 0xffffffff).to_u32() == f.ref_id_lo { usable = true } }
+        if usable { best = .Some(i); best_id = f.id; key = is_key }
+    }
+    let .Some(at) = best else { return .None }
+    let part = try { a.parts.remove(at)? } catch { _ => return .None }
+    a.done = best_id
+    a.parts.retain { p => p.id > best_id }
+    if key { a.shown = [] }
+    if a.shown.len() >= 64 { let first = a.shown[0]; a.shown.retain { i => i != first } }
+    a.shown.push(best_id)
+    let Partial { blob, size, .. } = move part
     blob.truncate(size)
-    .Some(Whole { epoch, blob })
+    .Some(blob)
+}
+
+/// Threads read the clock at slightly different moments, so `then` may be a little later than `now`.
+pub fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
+
+pub struct Repair { requests: Vec<std.bytes.Bytes>, hopeless: bool }
+
+/// Which pieces to ask for again. `hopeless` means repair has taken too long and the host should start afresh.
+pub fn find_gaps(mut a: Assembler, now: u64, rtt: u64) -> Repair {
+    let out = Repair { requests: [], hopeless: false }
+    let top: u64 = 0
+    for p in a.parts { if p.id > top { top = p.id } }
+    if top == 0 { return out }
+    let patience = std.num.max(rtt * 6, 150_000_000)
+    if top - a.done > HOLD_MAX { out.hopeless = true }
+    else {
+        for id in a.done + 1..top { let _ = slot_for(mut a, a.epoch, id, now) }
+        let every = std.num.max(rtt + rtt / 4, 8_000_000)
+        let waiting = false
+        for i in 0..a.parts.len() {
+            if whole(a.parts[i]) { continue }
+            waiting = true
+            if since(now, a.parts[i].born) > patience { out.hopeless = true }
+            // The newest frame may simply still be on its way.
+            if a.parts[i].id == top && since(now, a.parts[i].touched) < 6_000_000 { continue }
+            if a.parts[i].asked != 0 && since(now, a.parts[i].asked) < every { continue }
+            a.parts[i].asked = now
+            let b = std.bytes.Bytes.new()
+            b.push_byte(PKT_AGAIN)
+            b.push_u32_le(a.epoch)
+            b.push_u64_le(a.parts[i].id)
+            let n: u64 = 0
+            for k in 0..a.parts[i].count {
+                if !a.parts[i].have[k] && n < AGAIN_MAX { b.push_u16_le(k.to_u16()); n += 1 }
+            }
+            out.requests.push(b)
+        }
+        // Everything arrived, yet nothing can be shown: the frame they build on is gone.
+        if !waiting { out.hopeless = true }
+    }
+    if out.hopeless { a.done = top; a.parts = []; out.requests = [] }
+    out
+}
+
+pub const AGAIN_MAX: u64 = 500
+
+pub struct Again { epoch: u32, id: u64, pieces: Vec<u64> }
+
+/// A request to send pieces again. No pieces listed means all of them.
+pub fn get_again(data: [u8]) -> Option<Again> {
+    if data.len() < 13 || data[0] != PKT_AGAIN || data.len() > 13 + AGAIN_MAX * 2 || data.len() % 2 != 1 { return .None }
+    let r = std.bytes.Reader.new(data[1..])
+    let out = Again { epoch: r.u32_le() ?? 0, id: r.u64_le() ?? 0, pieces: [] }
+    while r.remaining() >= 2 { out.pieces.push((r.u16_le() ?? 0).to_u64()) }
+    .Some(out)
 }

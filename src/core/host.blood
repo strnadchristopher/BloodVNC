@@ -6,15 +6,16 @@ const PAIR_LIFE_NS: u64 = 120_000_000_000
 const SILENCE_NS: u64 = 6_000_000_000
 
 /// State every connection shares.
-pub struct Gate { failures: std.sync.Mutex<FailureLog>, viewing: std.sync.Atomic<u64>, next: std.sync.Atomic<u64> }
+pub struct Gate { failures: std.sync.Mutex<FailureLog>, viewing: std.sync.Atomic<u64>, holder: std.sync.Mutex<Vec<u8>>, evict: std.sync.Atomic<u64>, next: std.sync.Atomic<u64> }
 
 pub fn gate_new() -> Gate {
-    Gate { failures: std.sync.Mutex.new(failure_log()), viewing: std.sync.Atomic.new<u64>(0), next: std.sync.Atomic.new<u64>(1) }
+    Gate { failures: std.sync.Mutex.new(failure_log()), viewing: std.sync.Atomic.new<u64>(0), holder: std.sync.Mutex.new<Vec<u8>>([]), evict: std.sync.Atomic.new<u64>(0), next: std.sync.Atomic.new<u64>(1) }
 }
 
 pub fn gate_drop(move g: Gate) {
-    let Gate { failures, .. } = move g
+    let Gate { failures, holder, .. } = move g
     let _ = std.sync.Mutex.into_inner(move failures)
+    let _ = std.sync.Mutex.into_inner(move holder)
 }
 
 /// What the tasks of one viewing session share.
@@ -29,10 +30,26 @@ priv struct Live {
     sent_at: std.sync.Atomic<u64>
     recovered_at: std.sync.Atomic<u64>
     heard_at: std.sync.Atomic<u64>
+    acked: std.sync.Atomic<u64>
+    acked_at: std.sync.Atomic<u64>
+    /// Until then video goes over TCP, because UDP stopped getting through.
+    tcp_until: std.sync.Atomic<u64>
+    out: std.sync.Mutex<PacketSender>
+    recent: std.sync.Mutex<Vec<Kept>>
 }
 
+/// A sent picture, kept in case pieces of it are asked for again.
+priv struct Kept { epoch: u32, id: u64, blob: Vec<u8> }
+
+const KEEP_FRAMES: u64 = 48
+const KEEP_BYTES: u64 = 16 * 1024 * 1024
+const UDP_STALL_NS: u64 = 1_500_000_000
+const TCP_SPELL_NS: u64 = 30_000_000_000
+
 priv fn live_drop(move l: Live) {
-    let Live { tx, wanted, peer, .. } = move l
+    let Live { tx, wanted, peer, out, recent, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move out)
+    let _ = std.sync.Mutex.into_inner(move recent)
     let _ = std.sync.Mutex.into_inner(move tx)
     let _ = std.sync.Mutex.into_inner(move wanted)
     let _ = std.sync.Mutex.into_inner(move peer)
@@ -159,20 +176,34 @@ priv fn serve(g: Gate, dir: str, secret: [u8], fd: std.os.Fd, udp: std.os.Fd) ne
         if m.kind == MSG_SESSIONS { link_send(fd, mut o.tx, MSG_SESSIONS, session_list())?; continue }
         if m.kind != MSG_START { continue }
         let .Some(cfg) = get_config(m.body) else { fail .Protocol }
-        let (_, claimed) = g.viewing.compare_exchange(0, session.to_u64(), .AcqRel, .Acquire)
-        if !claimed { link_send(fd, mut o.tx, MSG_DENIED, b"Someone else is connected")?; continue }
+        if !claim(g, session.to_u64(), o.peer) { link_send(fd, mut o.tx, MSG_DENIED, b"Someone else is connected")?; continue }
         defer g.viewing.store(0, .Release)
-        watch(dir, fd, udp, session, cfg, move o)?
+        watch(g, dir, fd, udp, session, cfg, move o)?
         return
     }
 }
 
-priv fn watch(dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cfg: StreamConfig, move o: Opened) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+/// Takes the one viewing place. A device replaces its own earlier session, which is often a dead connection.
+priv fn claim(g: Gate, session: u64, peer: [u8]) -> bool needs { std.tasks.Tasks, Sodium } {
+    for _i in 0..150 {
+        let (now, claimed) = g.viewing.compare_exchange(0, session, .AcqRel, .Acquire)
+        if claimed { g.holder.with { mut h => h.clear(); for b in peer { h.push(b) } }; return true }
+        let same = g.holder.with { mut h => same_bytes(h, peer) }
+        if !same { return false }
+        g.evict.store(now, .Release)
+        try { pause(20_000)? } catch { _ => return false }
+    }
+    false
+}
+
+priv fn watch(g: Gate, dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cfg: StreamConfig, move o: Opened) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     let Opened { tx, rx, udp_send, udp_recv, peer, .. } = move o
     let l = Live {
         tx: std.sync.Mutex.new(move tx), wanted: std.sync.Mutex.new<Vec<StreamConfig>>([cfg]), peer: std.sync.Mutex.new<Vec<std.sys.SocketAddr>>([]),
         alive: std.sync.Atomic.new(true), stream: std.sync.Atomic.new<u64>(0), epoch: std.sync.Atomic.new<u64>(0), sent: std.sync.Atomic.new<u64>(0),
         sent_at: std.sync.Atomic.new<u64>(0), recovered_at: std.sync.Atomic.new<u64>(0), heard_at: std.sync.Atomic.new<u64>(now_ns()),
+        acked: std.sync.Atomic.new<u64>(0), acked_at: std.sync.Atomic.new<u64>(now_ns()), tcp_until: std.sync.Atomic.new<u64>(0),
+        out: std.sync.Mutex.new(packet_sender(session, move udp_send)), recent: std.sync.Mutex.new<Vec<Kept>>([]),
     }
     defer live_drop(move l)
     let who = "Someone"
@@ -181,9 +212,9 @@ priv fn watch(dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cfg: Stream
     defer { let _ = Native.presence(b"") }
     let _ = all {
         host_control(l, fd, rx_copy(rx))?,
-        host_video(l, fd, udp, packet_sender(session, udp_send.clone()))?,
+        host_video(l, fd, udp)?,
         host_hello(l, udp, packet_receiver(session, udp_recv.clone()))?,
-        host_cursor(l, fd)?,
+        host_cursor(g, session.to_u64(), l, fd)?,
         host_clipboard(l, fd)?,
         host_sessions(l, fd)?,
     }
@@ -215,8 +246,9 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
                 let id = r.u64_le() ?? 0
                 if stream == 0 || epoch.to_u64() != l.epoch.load(.Acquire) { continue }
                 // An ack that stays behind means the last picture was lost and nothing followed it.
-                let lost = m.kind == MSG_RECOVER || (id < l.sent.load(.Acquire) && now - std.num.min(now, l.sent_at.load(.Relaxed)) > 150_000_000)
-                if lost && now - std.num.min(now, l.recovered_at.load(.Relaxed)) > 40_000_000 {
+                if m.kind == MSG_ACK { note_ack(l, id, now) }
+                let lost = m.kind == MSG_RECOVER || (id < l.sent.load(.Acquire) && since(now, l.sent_at.load(.Relaxed)) > 150_000_000)
+                if lost && since(now, l.recovered_at.load(.Relaxed)) > 40_000_000 {
                     l.recovered_at.store(now, .Relaxed)
                     let _ = Native.stream_recover(stream, id)
                 }
@@ -235,7 +267,39 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
     }
 }
 
-priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd, move out: PacketSender) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+/// Notices when UDP has stopped getting through and moves video to TCP for a while.
+priv fn note_ack(l: Live, id: u64, now: u64) {
+    if id != l.acked.load(.Relaxed) || id >= l.sent.load(.Acquire) {
+        l.acked.store(id, .Relaxed)
+        l.acked_at.store(now, .Relaxed)
+        return
+    }
+    let on_udp = l.peer.with { mut p => p.len() > 0 }
+    if !on_udp || since(now, l.acked_at.load(.Relaxed)) < UDP_STALL_NS { return }
+    l.tcp_until.store(now + TCP_SPELL_NS, .Release)
+    l.peer.with { mut p => p.clear() }
+    l.acked_at.store(now, .Relaxed)
+}
+
+/// Seals and sends one piece. False when the network refused it.
+priv fn send_piece(l: Live, udp: std.os.Fd, to: std.sys.SocketAddr, epoch: u32, id: u64, index: u64, blob: [u8]) -> bool needs { std.sys.Net, Sodium } {
+    let packet = l.out.with { mut o => packet_seal(mut o, fragment(epoch, id, index, blob)) }
+    try { let _ = std.sys.Net.send_to(udp, to, packet)?; true } catch { _ => false }
+}
+
+priv fn keep(l: Live, epoch: u32, id: u64, blob: [u8]) {
+    l.recent.with { mut k =>
+        k.push(Kept { epoch, id, blob: std.slice.to_vec(blob) })
+        let total: u64 = 0
+        for x in k { total += x.blob.len() }
+        while k.len() > KEEP_FRAMES || (total > KEEP_BYTES && k.len() > 1) {
+            total -= k[0].blob.len()
+            let _ = try { let _ = k.remove(0)?; true } catch { _ => return }
+        }
+    }
+}
+
+priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     defer l.alive.store(false, .Release)
     let current: Option<StreamConfig> = .None
     let handle = [0u64]
@@ -264,6 +328,8 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd, move out: PacketSende
                 continue
             }
             l.sent.store(0, .Release)
+            l.acked.store(0, .Relaxed)
+            l.acked_at.store(now_ns(), .Relaxed)
             let epoch = l.epoch.load(.Relaxed) + 1
             l.epoch.store(epoch, .Release)
             l.stream.store(handle[0], .Release)
@@ -290,13 +356,16 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd, move out: PacketSende
         let blob = buf[0..FRAME_HEADER + n.to_u64()]
         let epoch = l.epoch.load(.Relaxed).to_u32()
         let to = l.peer.with { mut p => if p.len() > 0 { Option.Some(p[0]) } else { Option<std.sys.SocketAddr>.None } }
+        if fragment_count(blob.len()) <= FRAG_MAX { keep(l, epoch, info.id, blob) }
         if to is .Some(addr) && fragment_count(blob.len()) <= FRAG_MAX {
-            for i in 0..fragment_count(blob.len()) {
+            let count = fragment_count(blob.len())
+            for i in 0..count {
                 // A short rest between bursts, so a big picture doesn't overrun the receiver.
                 if i > 0 && i % 64 == 0 { pause(400)? }
-                let packet = packet_seal(mut out, fragment(epoch, info.id, i, blob))
-                try { let _ = std.sys.Net.send_to(udp, addr, packet)? } catch { _ => break }
+                if !send_piece(l, udp, addr, epoch, info.id, i, blob) { break }
             }
+            // Nothing may follow a small change for a while, so its loss would go unnoticed. Sending it twice is cheap.
+            if count <= 2 { for i in 0..count { let _ = send_piece(l, udp, addr, epoch, info.id, i, blob) } }
         } else if now_ns() - began > 1_200_000_000 {
             let b = std.bytes.Bytes.with_capacity(blob.len() + 4)
             b.push_u32_le(epoch)
@@ -312,28 +381,48 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd, move out: PacketSende
     fail .Closed
 }
 
-/// Learns where to send video from packets only this session's viewer could have made.
-priv fn host_hello(l: Live, udp: std.os.Fd, move rx: PacketReceiver) needs { std.sys.Net, std.tasks.Tasks, Sodium } fails { LinkError } {
+/// Learns where to send video from packets only this session's viewer could have made, and answers its repair requests.
+priv fn host_hello(l: Live, udp: std.os.Fd, move rx: PacketReceiver) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium } fails { LinkError } {
     defer l.alive.store(false, .Release)
     let buf = std.bytes.Bytes.new()
     while l.alive.load(.Acquire) {
         buf.clear()
         let from = try { std.sys.Net.recv_from(udp, mut buf, 2048)? } catch { _ => { pause(5_000)?; continue } }
         let body = try { packet_open(mut rx, buf)? } catch { _ => continue }
-        if body.len() < 1 || body[0] != PKT_HELLO { continue }
+        if body.len() < 1 || now_ns() < l.tcp_until.load(.Acquire) { continue }
+        if get_again(body) is .Some(want) { send_again(l, udp, from.addr, want)?; continue }
+        if body[0] != PKT_HELLO { continue }
         l.peer.with { mut p => p.clear(); p.push(from.addr) }
     }
     fail .Closed
 }
 
-priv fn host_cursor(l: Live, fd: std.os.Fd) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+priv fn send_again(l: Live, udp: std.os.Fd, to: std.sys.SocketAddr, want: Again) needs { std.sys.Net, std.tasks.Tasks, Sodium } fails { LinkError } {
+    let blob = l.recent.with { mut k =>
+        let found: Vec<u8> = []
+        for x in k { if x.epoch == want.epoch && x.id == want.id { found = x.blob.clone() } }
+        found
+    }
+    let count = fragment_count(blob.len())
+    let all_of_it = want.pieces.len() == 0
+    let n = if all_of_it { count } else { want.pieces.len() }
+    for i in 0..n {
+        let index = if all_of_it { i } else { want.pieces[i] }
+        if index >= count { continue }
+        if i > 0 && i % 64 == 0 { pause(400)? }
+        if !send_piece(l, udp, to, want.epoch, want.id, index, blob) { return }
+    }
+}
+
+priv fn host_cursor(g: Gate, session: u64, l: Live, fd: std.os.Fd) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     defer l.alive.store(false, .Release)
     let size: u64 = 512 * 512 * 4
     let buf = zeros(size)
     let serial: u64 = 0
     while l.alive.load(.Acquire) {
         let now = now_ns()
-        if now - std.num.min(now, l.heard_at.load(.Relaxed)) > SILENCE_NS { fail .Closed }
+        if since(now, l.heard_at.load(.Relaxed)) > SILENCE_NS { fail .Closed }
+        if g.evict.load(.Acquire) == session { say(l, fd, MSG_BYE, b"")?; fail .Closed }
         let stream = l.stream.load(.Acquire)
         if stream == 0 { pause(20_000)?; continue }
         let info = Cursor {}

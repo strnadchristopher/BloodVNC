@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#define FRAME_BYTES 60000u
+#define FRAME_BYTES 24000
 static _Atomic uint64_t made, shown, bad, keys;
 static _Atomic int started;
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
@@ -19,18 +19,21 @@ int32_t bv_host_sessions(uint8_t *b, size_t cap) {
   return text("{\"backend\":\"stub\",\"state\":\"ready\",\"monitors\":[{\"id\":0,\"name\":\"STUB-1\",\"x\":0,\"y\":0,\"width\":640,\"height\":360,\"scale\":1.0,\"transform\":0,\"refresh\":60,\"primary\":true}],\"workspaces\":[]}", b, cap);
 }
 int32_t bv_host_sessions_wait(uint32_t ms) { nap(ms); return 0; }
-int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { if (!c->codecs) return BV_E_INVALID; made = 0; *s = 1; started = 1; return 0; }
+static _Atomic uint64_t good = UINT64_MAX; /* set by recover, taken by the next frame */
+int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { if (!c->codecs) return BV_E_INVALID; made = 0; atomic_store(&good, UINT64_MAX); *s = 1; started = 1; return 0; }
 int32_t bv_host_stream_next(uint64_t s, uint32_t ms, bv_frame *f, uint8_t *b, size_t cap) {
   if (!started) return BV_E_GONE;
   if (cap < FRAME_BYTES) return BV_E_SPACE;
-  nap(ms < 8 ? ms : 8);
+  nap(ms < 16 ? ms : 16);
   memset(f, 0, sizeof *f);
   f->id = ++made; f->capture_ns = now(); f->width = 640; f->height = 360; f->codec = BV_CODEC_H264;
-  f->flags = f->id == 1 ? BV_FRAME_KEY : 0; f->ref_id_lo = (uint32_t)f->id - 1;
+  uint64_t again = atomic_exchange(&good, UINT64_MAX);
+  if (f->id == 1 || again == 0) f->flags = BV_FRAME_KEY;
+  else f->ref_id_lo = (uint32_t)(again != UINT64_MAX ? again : f->id - 1);
   memset(b, (int)(f->id & 255), FRAME_BYTES);
   return (int32_t)FRAME_BYTES;
 }
-int32_t bv_host_stream_recover(uint64_t s, uint64_t id) { return 0; }
+int32_t bv_host_stream_recover(uint64_t s, uint64_t id) { atomic_store(&good, id); return 0; }
 int32_t bv_host_stream_tune(uint64_t s, uint32_t k, uint32_t f) { return 0; }
 int32_t bv_host_stream_stop(uint64_t s) { started = 0; fprintf(stderr, "stub host: stopped, keys %llu\n", (unsigned long long)keys); return 0; }
 int32_t bv_host_cursor(uint64_t s, uint32_t ms, uint64_t known, bv_cursor *c, uint8_t *b, size_t cap) {

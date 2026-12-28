@@ -34,6 +34,11 @@ priv struct Seen {
     age_max: std.sync.Atomic<u64>
     lost: std.sync.Atomic<u64>
     asked_at: std.sync.Atomic<u64>
+    repairs: std.sync.Atomic<u64>
+    /// Whether the last picture came over TCP.
+    slow: std.sync.Atomic<bool>
+    frames_in: std.sync.Mutex<Assembler>
+    out: std.sync.Mutex<PacketSender>
 }
 
 /// Connects, proves who both ends are, pairs if `code` is set, and returns the session list.
@@ -122,9 +127,15 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.os.Libc, std.sys.Net, std.
         tx: std.sync.Mutex.new(move tx), alive: std.sync.Atomic.new(true), epoch: std.sync.Atomic.new<u64>(0), last: std.sync.Atomic.new<u64>(0),
         video: std.sync.Atomic.new<u64>(0), offset: std.sync.Atomic.new<i64>(0), rtt: std.sync.Atomic.new<u64>(0), frames: std.sync.Atomic.new<u64>(0),
         bytes: std.sync.Atomic.new<u64>(0), age_sum: std.sync.Atomic.new<u64>(0), age_max: std.sync.Atomic.new<u64>(0), lost: std.sync.Atomic.new<u64>(0),
-        asked_at: std.sync.Atomic.new<u64>(0),
+        asked_at: std.sync.Atomic.new<u64>(0), repairs: std.sync.Atomic.new<u64>(0), slow: std.sync.Atomic.new(true),
+        frames_in: std.sync.Mutex.new(assembler()), out: std.sync.Mutex.new(packet_sender(session, udp_send.clone())),
     }
-    defer { let Seen { tx, .. } = move s; let _ = std.sync.Mutex.into_inner(move tx) }
+    defer {
+        let Seen { tx, frames_in, out, .. } = move s
+        let _ = std.sync.Mutex.into_inner(move tx)
+        let _ = std.sync.Mutex.into_inner(move frames_in)
+        let _ = std.sync.Mutex.into_inner(move out)
+    }
     let at = try { std.sys.SocketAddr.parse_ip(o.address, o.port)? } catch { _ => fail .Lost }
     let closed = scope {
         let net = fork {
@@ -132,7 +143,8 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.os.Libc, std.sys.Net, std.
                 let _ = all {
                     view_control(s, fd, window, rx_copy(rx))?,
                     view_video(s, fd, udp, window, packet_receiver(session, udp_recv.clone()))?,
-                    view_beat(s, fd, udp, at, window, o.stats, packet_sender(session, udp_send.clone()))?,
+                    view_beat(s, fd, udp, at, window, o.stats)?,
+                    view_repair(s, fd, udp, at)?,
                     view_clipboard(s, fd)?,
                 }
             } catch { _ => {} }
@@ -200,7 +212,7 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, base: StreamConfig, mat
 /// Asks the host to carry on from picture `good`, at most once per 60 ms.
 priv fn ask(s: Seen, fd: std.os.Fd, good: u64) needs { std.sys.Net, std.sys.Clock, Sodium } fails { LinkError } {
     let now = now_ns()
-    if now - std.num.min(now, s.asked_at.load(.Relaxed)) < 60_000_000 { return }
+    if since(now, s.asked_at.load(.Relaxed)) < 60_000_000 { return }
     s.asked_at.store(now, .Relaxed)
     let _ = s.lost.fetch_add(1, .Relaxed)
     let b = std.bytes.Bytes.new()
@@ -209,65 +221,76 @@ priv fn ask(s: Seen, fd: std.os.Fd, good: u64) needs { std.sys.Net, std.sys.Cloc
     tell(s, fd, MSG_RECOVER, b)?
 }
 
-/// Which pictures the decoder has, so one that depends on a missing picture is never shown.
-priv struct Shown { epoch: u32, ids: Vec<u64> }
+/// Takes a datagram, or a whole picture when `tcp` holds its epoch, and shows what is ready.
+/// One lock over both keeps pictures in order and hides half-done steps from the repair loop.
+priv fn receive(s: Seen, fd: std.os.Fd, window: u64, data: [u8], tcp: Option<u32>) needs { std.sys.Net, std.sys.Clock, Sodium, Native } fails { LinkError } {
+    let broken = s.frames_in.with { mut a =>
+        let bad = false
+        let now = now_ns()
+        let ready = if tcp is .Some(epoch) { accept_whole(mut a, epoch, data, now); true } else { accept_piece(mut a, data, now) }
+        if ready { s.slow.store(tcp is .Some(_), .Relaxed) }
+        while ready && take_frame(mut a) is .Some(blob) {
+            let .Some(f) = get_frame(blob) else { continue }
+            if Native.view_submit(window, f, blob[FRAME_HEADER..]) < 0 { forget_shown(mut a); bad = true; break }
+            s.epoch.store(current_epoch(a).to_u64(), .Release)
+            s.last.store(f.id, .Release)
+            count_frame(s, f, blob.len())
+        }
+        bad
+    }
+    if broken { ask(s, fd, 0)? }
+}
 
-priv fn present(s: Seen, fd: std.os.Fd, window: u64, mut have: Shown, epoch: u32, blob: [u8]) needs { std.sys.Net, std.sys.Clock, Sodium, Native } fails { LinkError } {
-    let .Some(f) = get_frame(blob) else { return }
-    if epoch < have.epoch { return }
-    if epoch > have.epoch {
-        have.epoch = epoch
-        have.ids = []
-        s.epoch.store(epoch.to_u64(), .Release)
-        s.last.store(0, .Release)
-    }
-    let last: u64 = if have.ids.len() > 0 { have.ids[have.ids.len() - 1] } else { 0 }
-    if f.id <= last { return }
-    let key = f.flags & 1 != 0
-    let usable = key
-    for id in have.ids { if (id & 0xffffffff).to_u32() == f.ref_id_lo { usable = true } }
-    if !usable { ask(s, fd, last)?; return }
-    if Native.view_submit(window, f, blob[FRAME_HEADER..]) < 0 { have.ids = []; ask(s, fd, 0)?; return }
-    if key { have.ids = [] }
-    if have.ids.len() >= 64 { let first = have.ids[0]; have.ids.retain { i => i != first } }
-    have.ids.push(f.id)
-    s.last.store(f.id, .Release)
+priv fn count_frame(s: Seen, f: Frame, size: u64) needs { std.sys.Clock } {
     let _ = s.frames.fetch_add(1, .Relaxed)
-    let _ = s.bytes.fetch_add(blob.len(), .Relaxed)
-    if s.rtt.load(.Relaxed) != 0 {
-        let age = now_ns().to_i64() + s.offset.load(.Relaxed) - f.capture_ns.to_i64()
-        let a: u64 = if age > 0 { age.to_u64() } else { 0 }
-        let _ = s.age_sum.fetch_add(a, .Relaxed)
-        if a > s.age_max.load(.Relaxed) { s.age_max.store(a, .Relaxed) }
-    }
+    let _ = s.bytes.fetch_add(size, .Relaxed)
+    if s.rtt.load(.Relaxed) == 0 { return }
+    let age = now_ns().to_i64() + s.offset.load(.Relaxed) - f.capture_ns.to_i64()
+    let a: u64 = if age > 0 { age.to_u64() } else { 0 }
+    let _ = s.age_sum.fetch_add(a, .Relaxed)
+    if a > s.age_max.load(.Relaxed) { s.age_max.store(a, .Relaxed) }
 }
 
 priv fn view_video(s: Seen, fd: std.os.Fd, udp: std.os.Fd, window: u64, move rx: PacketReceiver) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     defer s.alive.store(false, .Release)
-    let a = assembler()
-    let have = Shown { epoch: 0, ids: [] }
     let buf = std.bytes.Bytes.new()
     while s.alive.load(.Acquire) {
         buf.clear()
         try { let _ = std.sys.Net.recv_from(udp, mut buf, 2048)? } catch { _ => { pause(5_000)?; continue } }
         let body = try { packet_open(mut rx, buf)? } catch { _ => continue }
         s.video.store(now_ns(), .Relaxed)
-        let .Some(w) = assemble(mut a, body) else { continue }
-        present(s, fd, window, mut have, w.epoch, w.blob)?
+        receive(s, fd, window, body, .None)?
+    }
+    fail .Closed
+}
+
+/// Asks for missing pieces, which takes one round trip. Only when that fails does the host start afresh.
+priv fn view_repair(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium } fails { LinkError } {
+    defer s.alive.store(false, .Release)
+    while s.alive.load(.Acquire) {
+        let now = now_ns()
+        let (repair, good) = s.frames_in.with { mut a => { let r = find_gaps(mut a, now, s.rtt.load(.Relaxed)); (r, last_shown(a)) } }
+        for r in repair.requests {
+            let packet = s.out.with { mut o => packet_seal(mut o, r) }
+            try { let _ = std.sys.Net.send_to(udp, at, packet)? } catch { _ => {} }
+            let _ = s.repairs.fetch_add(1, .Relaxed)
+        }
+        if repair.hopeless { ask(s, fd, good)? }
+        let busy = since(now, s.video.load(.Relaxed)) < 300_000_000
+        pause(if busy { 4_000 } else { 25_000 })?
     }
     fail .Closed
 }
 
 priv fn view_control(s: Seen, fd: std.os.Fd, window: u64, move rx: LinkRx) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, Sodium, Native } fails { LinkError } {
     defer s.alive.store(false, .Release)
-    let have = Shown { epoch: 0, ids: [] }
     loop {
         let m = link_recv(fd, mut rx, 32 * 1024 * 1024)?
         match m.kind {
             MSG_VIDEO => if m.body.len() > 4 {
                 let r = std.bytes.Reader.new(m.body)
                 let epoch = r.u32_le() ?? 0
-                present(s, fd, window, mut have, epoch, m.body[4..])?
+                receive(s, fd, window, m.body[4..], .Some(epoch))?
             }
             MSG_CURSOR => if get_cursor(m.body) is .Some(c) { let _ = Native.view_cursor(window, c, m.body[CURSOR_HEADER..]) }
             MSG_CLIPBOARD => { let _ = Native.clipboard_set(m.body) }
@@ -297,7 +320,7 @@ priv fn view_control(s: Seen, fd: std.os.Fd, window: u64, move rx: LinkRx) needs
 }
 
 /// Keeps both paths open, acknowledges pictures, and measures the clock difference.
-priv fn view_beat(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr, window: u64, stats: bool, move out: PacketSender) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+priv fn view_beat(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr, window: u64, stats: bool) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     defer s.alive.store(false, .Release)
     let tick: u64 = 0
     let quiet: u64 = 0
@@ -305,7 +328,8 @@ priv fn view_beat(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr
         let now = now_ns()
         let flowing = s.video.load(.Relaxed) != 0
         if !flowing || tick % 20 == 0 {
-            try { let _ = std.sys.Net.send_to(udp, at, packet_seal(mut out, [PKT_HELLO]))? } catch { _ => {} }
+            let packet = s.out.with { mut o => packet_seal(mut o, [PKT_HELLO]) }
+            try { let _ = std.sys.Net.send_to(udp, at, packet)? } catch { _ => {} }
         }
         let last = s.last.load(.Acquire)
         // One repeat after the last picture is enough to show it arrived.
@@ -333,7 +357,7 @@ priv fn view_beat(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr
             let v = ViewStats {}
             let _ = Native.view_stats(window, mut v)
             let mean = if n > 0 { sum / n / 1000 } else { 0 }
-            let line = "fps $n age_us $mean max_us ${top / 1000} rtt_us ${s.rtt.load(.Relaxed) / 1000} kB $kb decode_us ${v.decode_ns / 1000} present_us ${v.present_ns / 1000} gpu ${v.hardware} dropped ${v.dropped} asked ${s.lost.load(.Relaxed)} ${if flowing { "udp" } else { "tcp" }}\n"
+            let line = "fps $n age_us $mean max_us ${top / 1000} rtt_us ${s.rtt.load(.Relaxed) / 1000} kB $kb decode_us ${v.decode_ns / 1000} present_us ${v.present_ns / 1000} gpu ${v.hardware} dropped ${v.dropped} repaired ${s.repairs.load(.Relaxed)} asked ${s.lost.load(.Relaxed)} ${if s.slow.load(.Relaxed) { "tcp" } else { "udp" }}\n"
             try { std.sys.Stdio.write_err_bytes(line)? } catch { _ => {} }
         }
         tick += 1

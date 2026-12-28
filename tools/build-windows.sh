@@ -2,7 +2,7 @@
 # Cross-builds build/bin/bloodvnc.exe on Linux. Needs Clang 19, lld and an xwin SDK (see native/windows/env.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[ -f src/core/lib/libsodium.lib ] || tools/deps.sh
+[ -f src/core/lib/libsodium.lib ] || tools/deps.sh windows
 native/windows/build.sh "$@"
 . native/windows/env.sh
 mkdir -p build/bin src/core/lib

@@ -23,7 +23,9 @@ pub fn clean_name(data: [u8]) -> str {
     b.into_str_lossy()
 }
 
-pub fn data_dir() -> str needs { Native } fails { std.sys.IoError } {
+/// Where this device keeps its keys. `BLOODVNC_DATA` overrides it, for tests and portable use.
+pub fn data_dir() -> str needs { Native, std.sys.Env } fails { std.sys.IoError } {
+    if std.sys.Env.var("BLOODVNC_DATA") is .Some(d) { if d != "" { return d } }
     let b = zeros(4096)
     let n = Native.data_dir(mut b.items.slice_mut(0, 4096))
     if n <= 0 { fail std.sys.IoError { kind: .NotFound, path: "BloodVNC data folder" } }

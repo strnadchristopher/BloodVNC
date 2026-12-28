@@ -27,6 +27,15 @@ expect "paired device sees the session list" "monitors" viewer list 127.0.0.1
 BV_STUB_FRAMES=240 LIMIT=8 expect "video flows over UDP" "udp" viewer view 127.0.0.1 --stats
 BV_STUB_FRAMES=240 LIMIT=8 viewer view 127.0.0.1 --stats
 expect "a second session works after the first" "monitors" viewer list 127.0.0.1
+# The same through a bad network: 5% loss and 20 ms each way, then no UDP at all.
+python3 -I tools/lossy.py $((port + 1)) "$port" 5 20 >"$dir/net.log" & net=$!
+sleep 1; direct=$port; port=$((port + 1))
+expect "pairing works on a bad network" "Paired" viewer pair 127.0.0.1 "$(code)"
+out=$(BV_STUB_FRAMES=240 LIMIT=10 viewer view 127.0.0.1 --stats); echo "$out" | tail -4
+if [[ $out =~ shown\ ([0-9]+)\ bad\ 0 ]] && (( BASH_REMATCH[1] >= 200 )); then echo "ok    video keeps going at 5% loss"; else echo "FAIL  video at 5% loss"; failed=1; fi
+kill -USR1 $net
+BV_STUB_FRAMES=240 LIMIT=12 expect "video falls back to TCP" "tcp" viewer view 127.0.0.1 --stats
+kill $net; wait $net 2>/dev/null; cat "$dir/net.log"; port=$direct
 ps -o %cpu,rss,nlwp -p "$host"
 stop; rm "$dir/h/device.key"; start
 expect "a changed host key is refused" "different computer" viewer list 127.0.0.1

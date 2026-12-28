@@ -40,6 +40,7 @@ struct bvc_encoder {
     AVPacket *pkt;
     AVFrame *frame;               /* last converted picture, kept for repeats */
     struct SwsContext *sws; int sws_w, sws_h;
+    uint8_t *turned; size_t turned_len;
     AVBufferRef *dev, *pool;
     VADisplay va; VAConfigID vpp_cfg; VAContextID vpp;
     VASurfaceID rgb; VAImage img; int rgb_w, rgb_h;
@@ -173,7 +174,10 @@ static int vpp(bvc_encoder *e, VASurfaceID src, int w, int h) {
         .surface_color_standard = VAProcColorStandardBT709, .output_color_standard = VAProcColorStandardBT709,
         .input_color_properties.color_range = VA_SOURCE_RANGE_FULL,
         .output_color_properties.color_range = VA_SOURCE_RANGE_REDUCED,
-        .filter_flags = (w == e->cfg.width && h == e->cfg.height) ? 0 : VA_FILTER_SCALING_HQ,
+        .filter_flags = (e->cfg.transform & 1 ? h == e->cfg.width && w == e->cfg.height
+                                              : w == e->cfg.width && h == e->cfg.height) ? 0 : VA_FILTER_SCALING_HQ,
+        .rotation_state = (uint32_t[]){ VA_ROTATION_NONE, VA_ROTATION_90, VA_ROTATION_180, VA_ROTATION_270 }[e->cfg.transform & 3],
+        .mirror_state = e->cfg.transform & 4 ? VA_MIRROR_HORIZONTAL : VA_MIRROR_NONE,
     };
     VABufferID b = VA_INVALID_ID;
     VAStatus s = vaCreateBuffer(e->va, e->vpp, VAProcPipelineParameterBufferType, sizeof p, 1, &p, &b);
@@ -223,12 +227,42 @@ static int upload(bvc_encoder *e, const uint8_t *px, int stride, int w, int h, c
     return 0;
 }
 
+/* Undoes a wl_output transform in memory, for encoders without a GPU colour converter. */
+static const uint8_t *turn(bvc_encoder *e, const uint8_t *px, int stride, int w, int h) {
+    int t = e->cfg.transform, W = t & 1 ? h : w, H = t & 1 ? w : h;
+    size_t need = (size_t)W * H * 4;
+    if (e->turned_len < need) {
+        free(e->turned); e->turned = malloc(need); e->turned_len = e->turned ? need : 0;
+        if (!e->turned) return NULL;
+    }
+    for (int y = 0; y < h; y++) {
+        const uint32_t *s = (const uint32_t *)(px + (size_t)y * stride);
+        for (int x = 0; x < w; x++) {
+            int X, Y;
+            switch (t & 3) {
+            case 0: X = x; Y = y; break;
+            case 1: X = h - 1 - y; Y = x; break;
+            case 2: X = w - 1 - x; Y = h - 1 - y; break;
+            default: X = y; Y = w - 1 - x; break;
+            }
+            if (t & 4) X = W - 1 - X;
+            ((uint32_t *)e->turned)[(size_t)Y * W + X] = s[x];
+        }
+    }
+    return e->turned;
+}
+
 int bvc_enc_pixels(bvc_encoder *e, const uint8_t *px, int stride, int w, int h,
                    const bvc_rect *d, int nd, int64_t pts, int key, bvc_packet *out) {
     if (w <= 0 || h <= 0 || stride < w * 4) return -1;
     if (e->backend == BVC_VAAPI) {
         if (upload(e, px, stride, w, h, d, nd) < 0 || vpp(e, e->rgb, w, h) < 0) return -1;
         return encode(e, pts, key, out);
+    }
+    if (e->cfg.transform) {
+        if (!(px = turn(e, px, stride, w, h))) return -1;
+        if (e->cfg.transform & 1) { int k = w; w = h; h = k; }
+        stride = w * 4;
     }
     AVFrame *f = av_frame_alloc();
     if (!f) return -1;
@@ -307,7 +341,7 @@ void bvc_enc_close(bvc_encoder *e) {
         if (e->vpp_cfg != VA_INVALID_ID) vaDestroyConfig(e->va, e->vpp_cfg);
     }
     av_buffer_unref(&e->pool); av_buffer_unref(&e->dev);
-    free(e);
+    free(e->turned); free(e);
 }
 
 /* ---------------------------------------------------------------- decoder */

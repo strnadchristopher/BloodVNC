@@ -16,7 +16,7 @@ int32_t bv_put(uint8_t *buf, size_t cap, const char *s, size_t n);
 uint32_t bv_hid_to_evdev(uint32_t hid);
 
 /* 1 when the library could be loaded (see dlstubs.sh). */
-int bv_dl_va(void); int bv_dl_va_drm(void); int bv_dl_drm(void);
+int bv_dl_va(void); int bv_dl_va_drm(void); int bv_dl_drm(void); int bv_dl_gbm(void);
 int bv_dl_xcb(void); int bv_dl_xcb_shm(void); int bv_dl_xcb_damage(void); int bv_dl_xcb_xfixes(void);
 int bv_dl_xcb_randr(void); int bv_dl_xcb_xtest(void); int bv_dl_xcb_xinput(void);
 int bv_dl_xkbcommon(void); int bv_dl_wayland_client(void); int bv_dl_systemd(void); int bv_dl_pipewire(void);

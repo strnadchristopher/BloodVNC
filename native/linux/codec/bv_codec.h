@@ -26,6 +26,8 @@ typedef struct {
     int fps, kbps;            /* kbps 0: constant quality at `quality` */
     int quality;              /* quantiser 1..51, lower is better; 0 picks the default */
     const char *render_node;  /* NULL: /dev/dri/renderD128. Must be the capture GPU for DMA-BUF. */
+    int transform;            /* wl_output transform (0..7) of the input, undone so the video is upright.
+                               * width and height above are the upright size. */
 } bvc_enc_config;
 
 typedef struct { const uint8_t *data; size_t size; int64_t pts; int key; } bvc_packet;

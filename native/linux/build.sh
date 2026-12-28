@@ -16,14 +16,18 @@ grep -qs bv_portal_host_open native/linux/portal/*.c && flags+=(-DBV_HAVE_PORTAL
 
 # Wayland protocol code
 # wayland.xml too: its interface tables are data, which run-time stubs can't forward
+wp=()
+for p in staging/ext-image-copy-capture/ext-image-copy-capture-v1 staging/ext-image-capture-source/ext-image-capture-source-v1 \
+  staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1 stable/linux-dmabuf/linux-dmabuf-v1 stable/xdg-shell/xdg-shell \
+  unstable/xdg-output/xdg-output-unstable-v1; do wp+=("$(pkg-config --variable=pkgdatadir wayland-protocols)/$p.xml"); done
 for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" \
-  "$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-data-control/ext-data-control-v1.xml" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml; do
+  "$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-data-control/ext-data-control-v1.xml" "${wp[@]}" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml; do
   [ -e "$x" ] || continue; b=$(basename "$x" .xml)
   [ -e "$obj/$b-client.h" ] && continue
   [ "$(basename "$x")" = wayland.xml ] || wayland-scanner client-header "$x" "$obj/$b-client.h"; wayland-scanner private-code "$x" "$obj/$b-proto.c"
 done
 pids=()
-for f in native/common/*.c native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/portal/*.c \
+for f in native/common/*.c native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/wlr/*.c native/linux/portal/*.c \
          native/linux-hyprland/*.c native/linux-hyprland/src/*.c "$obj"/*-proto.c; do
   [ -e "$f" ] || continue
   case $(basename "$f") in *_test.c|*_bench.c|test_*|probe*) continue ;; esac
@@ -34,7 +38,7 @@ for p in "${pids[@]}"; do wait "$p"; done
 # Everything that isn't on every Linux machine is loaded at run time through generated stubs.
 undefined=$obj/undefined.txt
 nm -u "$obj"/*.o "$deps"/lib/lib{avcodec,avutil,swscale}.a 2>/dev/null | awk '{print $2}' | sort -u > "$undefined"
-for n in va va-drm drm xcb xcb-shm xcb-damage xcb-xfixes xcb-randr xcb-xtest xcb-xinput xkbcommon wayland-client systemd pipewire-0.3; do
+for n in va va-drm drm gbm xcb xcb-shm xcb-damage xcb-xfixes xcb-randr xcb-xtest xcb-xinput xkbcommon wayland-client systemd pipewire-0.3; do
   so=$("$cc" -print-file-name="lib$n.so"); id=${n//-/_}; id=${id%_0.3}
   soname=$(readelf -d "$so" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
   [ -n "$soname" ] || { echo "lib$n: development package missing" >&2; exit 1; }

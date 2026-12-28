@@ -64,7 +64,7 @@ priv fn options(args: [str]) -> bloodvnc.core.ViewOptions fails { Problem } {
     o
 }
 
-priv fn explain(e: bloodvnc.core.ViewError) -> Problem {
+priv fn explain(e: bloodvnc.core.ViewError) -> Problem needs { bloodvnc.core.Native } {
     Problem { text: match e {
         .Unreachable => "No answer from that computer. Is BloodVNC running there?",
         .HostChanged => "That address now belongs to a different computer, so BloodVNC stopped. Pair again only if you expected this.",
@@ -72,7 +72,7 @@ priv fn explain(e: bloodvnc.core.ViewError) -> Problem {
         .WrongCode => "That code is wrong or has expired. Make a new one and try again.",
         .Busy => "Someone else is connected.",
         .Lost => "The connection was lost.",
-        .Window => "Couldn't open a window on this computer",
+        .Window => "Couldn't open a window: ${bloodvnc.core.native_error()}",
     } }
 }
 

@@ -113,7 +113,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.os.Libc, std.sys.Net, std.
     defer shut(move udp)
 
     let handle = [0u64]
-    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 0, flags: 2 | (if o.fullscreen { 1 } else { 0 }) }
+    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: 2 | (if o.fullscreen { 1 } else { 0 }) }
     if Native.view_open(shape, std.bytes.of_str("${o.address} - BloodVNC"), mut handle) < 0 { fail .Window }
     let window = handle[0]
     defer { let _ = Native.view_close(window) }

@@ -2,7 +2,8 @@
 //
 // Threads: open, poll and close belong to the main thread, which also pumps the window. submit,
 // cursor, overlay and stats may come from any thread. A separate thread owns the keyboard hook, so a
-// busy main thread never delays typing in the rest of Windows.
+// busy main thread never delays typing in the rest of Windows. Another draws: submit only decodes, so
+// a slow screen skips pictures instead of falling behind.
 #include "decode.h"
 #include <windowsx.h>
 #include <dwmapi.h>
@@ -85,7 +86,23 @@ struct View {
   int over_x = 0, over_y = 0;
   uint32_t over_w = 0, over_h = 0;
   bv_view_stats stats = {};
+  bool soft_gpu = false; // Windows is drawing on the CPU
+
+  // The newest decoded picture, until the drawing thread takes it. Locks go dec_lock, gpu, next_lock.
+  SRWLOCK next_lock = SRWLOCK_INIT;
+  Picture next;
+  bv_frame next_info = {};
+  uint64_t next_t0 = 0, next_t1 = 0;
+  bool has_next = false, stop = false;
+  HANDLE next_ready = nullptr, draw_thread = nullptr;
 };
+
+void swap(Picture &a, Picture &b) {
+  auto x = [](auto &p, auto &q) { auto t = p.p; p.p = q.p; q.p = t; };
+  x(a.sample, b.sample); x(a.texture, b.texture); x(a.memory, b.memory);
+  auto y = [](auto &p, auto &q) { auto t = p; p = q; q = t; };
+  y(a.slice, b.slice); y(a.coded_w, b.coded_w); y(a.coded_h, b.coded_h); y(a.stride, b.stride);
+}
 
 struct Slot { SRWLOCK lock = SRWLOCK_INIT; View *v = nullptr; };
 Slot g_slots[kMaxViews];
@@ -267,6 +284,9 @@ HRESULT gfx_open(View *v) {
   if (SUCCEEDED(hr)) { dx->SetMaximumFrameLatency(1); hr = dx->GetAdapter(ad.out()); }
   if (SUCCEEDED(hr)) hr = ad->GetParent(__uuidof(IDXGIFactory2), (void **)fac.out());
   if (FAILED(hr)) return hr;
+  Com<IDXGIAdapter1> ad1;
+  DXGI_ADAPTER_DESC1 about = {};
+  v->soft_gpu = SUCCEEDED(ad.as(ad1)) && SUCCEEDED(ad1->GetDesc1(&about)) && ((about.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || (about.VendorId == 0x1414 && about.DeviceId == 0x8c));
   DXGI_SWAP_CHAIN_DESC1 d = {};
   d.Width = v->client_w > 0 ? v->client_w : 1; d.Height = v->client_h > 0 ? v->client_h : 1;
   d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -543,8 +563,62 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(h, m, wp, lp);
 }
 
+DWORD WINAPI draw_loop(void *arg) {
+  View *v = (View *)arg;
+  bool sync = env_on(L"BLOODVNC_GPU_SYNC"); // for measuring only
+  for (;;) {
+    WaitForSingleObject(v->next_ready, INFINITE);
+    HRESULT hr = S_OK;
+    {
+      Picture pic;
+      Lock gl(v->gpu);
+      bv_frame f;
+      uint64_t t0, t1;
+      {
+        Lock l(v->next_lock);
+        if (v->stop) return 0;
+        if (!v->has_next) continue;
+        swap(v->next, pic);
+        f = v->next_info; t0 = v->next_t0; t1 = v->next_t1; v->has_next = false;
+      }
+      hr = v->dev ? take_picture(v, pic) : DXGI_ERROR_DEVICE_REMOVED;
+      if (SUCCEEDED(hr)) {
+        v->vid_w = f.width; v->vid_h = f.height; v->frame_flags = f.flags; v->has_frame = true;
+        hr = draw(v);
+        if (sync && SUCCEEDED(hr)) { v->ctx->End(v->done.p); BOOL ok; while (v->ctx->GetData(v->done.p, &ok, sizeof ok, 0) == S_FALSE) YieldProcessor(); }
+      }
+      if (SUCCEEDED(hr)) {
+        uint64_t t2 = bvw_now_ns();
+        if (v->stats.last_id && f.id > v->stats.last_id + 1) v->stats.dropped += f.id - v->stats.last_id - 1;
+        v->stats.last_id = f.id; v->stats.decode_ns = t1 - t0; v->stats.present_ns = t2 - t0;
+        v->stats.presented_at_ns = t2;
+      }
+    }
+    if (FAILED(hr)) { // driver update, sleep or a GPU switch
+      {
+        Lock dl(v->dec_lock);
+        Lock gl(v->gpu);
+        { Lock l(v->next_lock); Picture none; swap(v->next, none); v->has_next = false; }
+        v->decoder.close();
+        v->need_key = true;
+        gfx_close(v);
+        hr = gfx_open(v);
+      }
+      if (FAILED(hr)) Sleep(250); // the graphics driver is still coming back
+      push(v, BV_EV_NEED_KEY);
+    }
+  }
+}
+
 void destroy(View *v) {
   hook_set(v, false);
+  if (v->draw_thread) {
+    { Lock l(v->next_lock); v->stop = true; }
+    SetEvent(v->next_ready);
+    WaitForSingleObject(v->draw_thread, INFINITE);
+    CloseHandle(v->draw_thread);
+  }
+  if (v->next_ready) CloseHandle(v->next_ready);
   if (v->hwnd) { SetWindowLongPtrW(v->hwnd, GWLP_USERDATA, 0); }
   v->decoder.close();
   gfx_close(v);
@@ -618,6 +692,10 @@ extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title,
   HRESULT hr;
   { Lock l(v->gpu); v->client_w = c.right; v->client_h = c.bottom; hr = gfx_open(v); }
   if (FAILED(hr)) { destroy(v); return bvw_fail(BV_E_UNSUPPORTED, "could not start graphics", hr); }
+  v->next_ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  v->draw_thread = CreateThread(nullptr, 0, draw_loop, v, 0, nullptr);
+  if (!v->draw_thread) { destroy(v); return bvw_fail(BV_E_FAIL, "could not start drawing"); }
+  SetThreadPriority(v->draw_thread, THREAD_PRIORITY_ABOVE_NORMAL);
   { Lock l(g_slots[slot].lock); g_slots[slot].v = v; }
   *out = (uint64_t)slot + 1;
   if (cfg->flags & BV_VIEW_FULLSCREEN) fullscreen(v, true);
@@ -651,27 +729,12 @@ extern "C" int32_t bv_view_submit(uint64_t view, const bv_frame *f, const uint8_
   uint64_t t1 = bvw_now_ns();
   if (!got) return 0;
 
-  static int sync = -1;
-  if (sync < 0) sync = env_on(L"BLOODVNC_GPU_SYNC"); // for measuring only
-  Lock gl(v->gpu);
-  HRESULT hr = v->dev ? take_picture(v, pic) : DXGI_ERROR_DEVICE_REMOVED;
-  if (SUCCEEDED(hr)) {
-    v->vid_w = f->width; v->vid_h = f->height; v->frame_flags = f->flags; v->has_frame = true;
-    hr = draw(v);
-    if (sync && SUCCEEDED(hr)) { v->ctx->End(v->done.p); BOOL ok; while (v->ctx->GetData(v->done.p, &ok, sizeof ok, 0) == S_FALSE) YieldProcessor(); }
+  {
+    Lock l(v->next_lock);
+    swap(v->next, pic); // an undrawn older picture is dropped here
+    v->next_info = *f; v->next_t0 = t0; v->next_t1 = t1; v->has_next = true;
   }
-  if (FAILED(hr)) { // driver update, sleep or a GPU switch
-    pic.texture.reset(); pic.memory.reset(); pic.sample.reset();
-    v->decoder.close();
-    gfx_close(v);
-    HRESULT re = gfx_open(v);
-    if (FAILED(re)) return bvw_fail(BV_E_FAIL, "graphics stopped working", re);
-    return BV_E_AGAIN;
-  }
-  uint64_t t2 = bvw_now_ns();
-  if (v->stats.last_id && f->id > v->stats.last_id + 1) v->stats.dropped += f->id - v->stats.last_id - 1;
-  v->stats.last_id = f->id; v->stats.decode_ns = t1 - t0; v->stats.present_ns = t2 - t0;
-  v->stats.presented_at_ns = t2; v->stats.hardware = v->decoder.hardware();
+  SetEvent(v->next_ready);
   return 0;
 }
 
@@ -786,6 +849,7 @@ extern "C" int32_t bv_view_get_stats(uint64_t view, bv_view_stats *out) {
   if (!u.v || !out) return bvw_fail(BV_E_GONE, "the view is closed");
   Lock l(u.v->gpu);
   *out = u.v->stats;
+  out->hardware = u.v->decoder.hardware() && !u.v->soft_gpu;
   return 0;
 }
 

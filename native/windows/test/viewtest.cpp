@@ -26,7 +26,8 @@ static DWORD WINAPI feed(void *p) {
       if (r < 0) { uint8_t m[256]; int k = bv_last_error(m, 256); if (a->errs++ < 5) printf("submit %llu -> %d %.*s\n", (unsigned long long)id, r, k, m); }
       bv_view_stats s;
       bv_view_get_stats(a->view, &s);
-      if (s.last_id == id && a->sent < 20000) { dec[a->sent] = s.decode_ns; pre[a->sent] = s.present_ns; a->sent++; }
+      static uint64_t seen; // drawing runs on its own thread, so this is often the picture before
+      if (s.last_id != seen && a->sent < 20000) { seen = s.last_id; dec[a->sent] = s.decode_ns; pre[a->sent] = s.present_ns; a->sent++; }
       i = e;
     }
   bv_view_stats s;

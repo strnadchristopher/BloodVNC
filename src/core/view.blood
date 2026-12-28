@@ -178,7 +178,7 @@ priv fn closed_while_waiting(window: u64, ms: u64, mut flags: u32, mut bar: Bar)
                 _ => {}
             }
         }
-        draw_bar(window, mut bar)
+        draw_bar(window, flags, mut bar)
     }
     false
 }
@@ -197,7 +197,10 @@ priv fn window_flags(window: u64, e: ViewEvent, mut flags: u32) needs { Native }
 }
 
 /// Puts the bar's newest picture over the video, when there is one.
-priv fn draw_bar(window: u64, mut bar: Bar) needs { std.sys.Clock, Native } {
+priv fn draw_bar(window: u64, flags: u32, mut bar: Bar) needs { std.sys.Clock, Native } {
+    // Some windows change without saying so.
+    let full = flags & VIEW_FULLSCREEN != 0
+    if full != bar.full { bar.full = full; bar_show(mut bar, now_ns()) }
     if !bar_tick(mut bar, now_ns()) { return }
     let p = bar_picture(bar)
     let _ = Native.view_overlay(window, p.x, p.y, p.w, p.h, p.data)
@@ -332,7 +335,7 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
                     _ => {}
                 }
             }
-            draw_bar(window, mut bar)
+            draw_bar(window, flags, mut bar)
             if out.len() > 0 {
                 let b = std.bytes.Bytes.new()
                 for i in out { if can & ANSWERED != 0 { put_input_flags(mut b, i) } else { put_input(mut b, i) } }

@@ -41,6 +41,7 @@ pub shareable extern service Native {
     fn stream_stop(stream: u64) -> i32 = "bv_host_stream_stop"
     fn host_cursor(stream: u64, timeout_ms: u32, known: u64, mut info: Cursor, mut buf: [u8]) -> i32 = "bv_host_cursor"
     fn host_input(stream: u64, events: [Input]) -> i32 = "bv_host_input"
+    fn host_features(stream: u64) -> i32 = "bv_host_features"
     fn presence(who: [u8]) -> i32 = "bv_host_presence"
     fn clipboard_next(timeout_ms: u32, mut buf: [u8]) -> i32 = "bv_clipboard_next"
     fn clipboard_set(text: [u8]) -> i32 = "bv_clipboard_set"
@@ -57,6 +58,10 @@ pub shareable extern service Native {
 }
 
 pub const E_SPACE: i32 = -4
+pub const VIEW_FULLSCREEN: u32 = 1
+pub const VIEW_GRAB_KEYS: u32 = 2
+pub const VIEW_CAPTURE: u32 = 8
+pub const FEATURE_RELATIVE: u32 = 1
 pub const E_AGAIN: i32 = -7
 
 pub fn native_error() -> str needs { Native } {

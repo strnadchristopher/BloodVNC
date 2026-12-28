@@ -2,7 +2,8 @@
 # Makes a throwaway signing certificate in its own keychain file, for test builds on one Mac:
 #   native/macos/dev-identity.sh DIR && KEYCHAIN=DIR/lab.keychain-db native/macos/package.sh
 # macOS then sees each rebuild as the same app. The key stays in DIR: anything that can read it can use the app's
-# privacy approvals, so delete DIR when testing ends. Nothing is trusted system-wide. Run again to unlock.
+# privacy approvals, so delete DIR when testing ends. Nothing is trusted system-wide. Over SSH the keychain locks again
+# when you log out, so run this first each time.
 set -eu
 umask 077
 mkdir -p "$1"

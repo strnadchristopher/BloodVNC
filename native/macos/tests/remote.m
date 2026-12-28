@@ -108,7 +108,9 @@ static void play(void) {
     then(0.5, ^{ [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidResignActiveNotification object:NSApp]; });
     then(1, ^{ chord(kVK_ANSI_Z); });
     then(1, ^{ SAY("hold W, then STALL"); key(kVK_ANSI_W, 0, YES); });
-    then(8, ^{ shot(@"stalled"); SAY("shortcut Q, disconnect; %d frames reached the screen", g_onscreen); chord(kVK_ANSI_Q); });
+    then(8, ^{ shot(@"stalled"); chord(kVK_ANSI_Z); });
+    then(1, ^{ key(kVK_ANSI_W, 0, YES); });
+    then(0.5, ^{ SAY("shortcut Q while captured with W held; %d frames reached the screen", g_onscreen); chord(kVK_ANSI_Q); });
 }
 
 __attribute__((constructor)) static void start(void) {

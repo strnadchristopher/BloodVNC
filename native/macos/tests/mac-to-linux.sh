@@ -1,7 +1,7 @@
 #!/bin/bash
 # The real viewer on a Mac against the real host on this Linux machine, over the network. Run it on the Linux side.
 #   HOST_ADDRESS=... MAC=ssh-name REPO=checkout-on-the-mac LINUX=bloodvnc GAME=test-window mac-to-linux.sh OUTPUT-DIR
-# The Mac needs build/bin/bloodvnc and build/native/remote.dylib (tests/remote.m). Uses a private X display and
+# The Mac needs ${VIEWER:-build/bin/bloodvnc} and build/native/remote.dylib (tests/remote.m). Uses a private X display and
 # throwaway keys, and stops everything it started.
 set -u
 out=$1; mkdir -p "$out"; port=${PORT:-47833}; dir=$(mktemp -d); chmod 700 "$dir"; pids=
@@ -15,8 +15,8 @@ code=$("$LINUX" code)
 read -r -d "" script <<R
 cd $REPO; rm -rf build/e2e; mkdir -p build/e2e/data build/e2e/shots
 export BLOODVNC_DATA=\$PWD/build/e2e/data SHOTS=\$PWD/build/e2e/shots; p="$me --port $port"
-build/bin/bloodvnc pair $me $code --port $port && build/bin/bloodvnc list \$p || exit 1
-DYLD_INSERT_LIBRARIES=\$PWD/build/native/remote.dylib build/bin/bloodvnc view \$p --stats & v=\$!
+${VIEWER:-build/bin/bloodvnc} pair $me $code --port $port && ${VIEWER:-build/bin/bloodvnc} list \$p || exit 1
+DYLD_INSERT_LIBRARIES=\$PWD/build/native/remote.dylib ${VIEWER:-build/bin/bloodvnc} view \$p --stats & v=\$!
 (sleep 60; kill \$v) >/dev/null 2>&1 & wait \$v; echo viewer exit \$?
 R
 ssh "$MAC" bash -s <<<"$script" 2>&1 |

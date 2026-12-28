@@ -1,0 +1,156 @@
+/// Noise_XX_25519_ChaChaPoly_SHA256 (Noise Protocol Framework, revision 34).
+namespace bloodvnc.core
+
+const NOISE_NAME: str = "Noise_XX_25519_ChaChaPoly_SHA256"
+/// Longest Noise message the specification allows.
+pub const NOISE_MAX: u64 = 65535
+
+pub struct Noise {
+    priv initiator: bool
+    priv step: u32
+    priv s: Vec<u8>
+    priv s_pub: Vec<u8>
+    priv e: Vec<u8>
+    priv e_pub: Vec<u8>
+    priv re: Vec<u8>
+    /// The peer's device key, once it has arrived.
+    rs: Vec<u8>
+    priv ck: Vec<u8>
+    priv h: Vec<u8>
+    /// Empty until the first key agreement.
+    priv k: Vec<u8>
+    priv n: u64
+}
+
+/// The keys of a finished handshake.
+pub struct SessionKeys {
+    send: Vec<u8>
+    recv: Vec<u8>
+    udp_send: Vec<u8>
+    udp_recv: Vec<u8>
+    /// Unique to this session and known to both ends; pairing binds to it.
+    binding: Vec<u8>
+    peer: Vec<u8>
+}
+
+priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(a.len() + b.len())
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out.into_vec()
+}
+
+priv fn hkdf2(ck: [u8], input: [u8]) -> (Vec<u8>, Vec<u8>) needs { Sodium } {
+    let temp = hmac(ck, input)
+    let first = hmac(temp, b"\x01")
+    let second = hmac(temp, joined(first, b"\x02"))
+    wipe(mut temp)
+    (first, second)
+}
+
+pub fn noise_new(initiator: bool, prologue: [u8], secret: [u8]) -> Noise needs { Sodium } {
+    noise_with_ephemeral(initiator, prologue, secret, random_bytes(KEY_LEN))
+}
+
+/// Only for tests with published vectors. Everything else uses [[noise_new]].
+fn noise_with_ephemeral(initiator: bool, prologue: [u8], secret: [u8], move e: Vec<u8>) -> Noise needs { Sodium } {
+    // The name is exactly 32 bytes, so it is the first hash as it stands.
+    let h = std.bytes.of_str(NOISE_NAME)
+    assert h.len() == 32
+    let ck = h.clone()
+    let e_pub = public_key(e)
+    Noise {
+        initiator, step: 0, s: std.slice.to_vec(secret), s_pub: public_key(secret), e, e_pub,
+        re: [], rs: [], ck, h: sha256(joined(h, prologue)), k: [], n: 0,
+    }
+}
+
+priv fn mix_hash(mut st: Noise, data: [u8]) needs { Sodium } { st.h = sha256(joined(st.h, data)) }
+
+priv fn mix_key(mut st: Noise, secret: [u8]) needs { Sodium } {
+    let (ck, k) = hkdf2(st.ck, secret)
+    st.ck = ck
+    st.k = k
+    st.n = 0
+}
+
+priv fn seal_and_hash(mut st: Noise, msg: [u8]) -> Vec<u8> needs { Sodium } {
+    let out = if st.k.is_empty() { std.slice.to_vec(msg) } else { seal(st.k, st.n, st.h, msg) }
+    if !st.k.is_empty() { st.n += 1 }
+    mix_hash(mut st, out)
+    out
+}
+
+priv fn open_and_hash(mut st: Noise, data: [u8]) -> Vec<u8> needs { Sodium } fails { BadCrypto } {
+    let out = if st.k.is_empty() { std.slice.to_vec(data) } else { open(st.k, st.n, st.h, data)? }
+    if !st.k.is_empty() { st.n += 1 }
+    mix_hash(mut st, data)
+    out
+}
+
+pub fn noise_done(st: Noise) -> bool { st.step == 3 }
+
+/// Whose turn it is: the initiator writes messages 0 and 2, the responder message 1.
+priv fn my_turn(st: Noise) -> bool { st.step < 3 && (st.step % 2 == 0) == st.initiator }
+
+/// Writes the next handshake message.
+pub fn noise_write(mut st: Noise, payload: [u8]) -> Vec<u8> needs { Sodium } fails { BadCrypto } {
+    if !my_turn(st) { fail BadCrypto { step: 10 } }
+    let out = std.bytes.Bytes.new()
+    if st.step < 2 {
+        out.push_bytes(st.e_pub)
+        let e_pub = st.e_pub.clone()
+        mix_hash(mut st, e_pub)
+    }
+    if st.step == 1 { mix_key(mut st, agree(st.e, st.re)?) }
+    if st.step > 0 {
+        let s_pub = st.s_pub.clone()
+        out.push_bytes(seal_and_hash(mut st, s_pub))
+        // es for the responder, se for the initiator: this side's device key with the peer's ephemeral.
+        mix_key(mut st, agree(st.s, st.re)?)
+    }
+    out.push_bytes(seal_and_hash(mut st, payload))
+    st.step += 1
+    out.into_vec()
+}
+
+/// Reads the next handshake message and returns its payload. After a failure, drop the connection.
+pub fn noise_read(mut st: Noise, msg: [u8]) -> Vec<u8> needs { Sodium } fails { BadCrypto } {
+    if st.step >= 3 || my_turn(st) || msg.len() > NOISE_MAX { fail BadCrypto { step: 11 } }
+    let at: u64 = 0
+    if st.step < 2 {
+        if msg.len() < KEY_LEN { fail BadCrypto { step: 12 } }
+        st.re = std.slice.to_vec(msg[0..KEY_LEN])
+        mix_hash(mut st, msg[0..KEY_LEN])
+        at = KEY_LEN
+    }
+    if st.step == 1 { mix_key(mut st, agree(st.e, st.re)?) }
+    if st.step > 0 {
+        let end = at + KEY_LEN + TAG_LEN
+        if msg.len() < end { fail BadCrypto { step: 13 } }
+        st.rs = open_and_hash(mut st, msg[at..end])?
+        mix_key(mut st, agree(st.e, st.rs)?)
+        at = end
+    }
+    let payload = open_and_hash(mut st, msg[at..])?
+    st.step += 1
+    payload
+}
+
+/// Ends the handshake. The peer's key is proven, not yet trusted.
+pub fn noise_finish(move st: Noise) -> SessionKeys needs { Sodium } fails { BadCrypto } {
+    if !noise_done(st) { fail BadCrypto { step: 14 } }
+    let (first, second) = hkdf2(st.ck, b"")
+    let udp_first = hmac(st.ck, joined(b"bloodvnc udp 1 initiator", st.h))
+    let udp_second = hmac(st.ck, joined(b"bloodvnc udp 1 responder", st.h))
+    wipe(mut st.ck)
+    wipe(mut st.e)
+    wipe(mut st.s)
+    let binding = st.h.clone()
+    let peer = st.rs.clone()
+    if st.initiator {
+        SessionKeys { send: first, recv: second, udp_send: udp_first, udp_recv: udp_second, binding, peer }
+    } else {
+        SessionKeys { send: second, recv: first, udp_send: udp_second, udp_recv: udp_first, binding, peer }
+    }
+}

@@ -3,11 +3,13 @@ namespace bloodvnc.window
 
 const USUAL_PORT: str = "47820"
 const SECOND: u64 = 1_000_000_000
+/// Whether a Mac offers "Share this computer". False makes the Mac app a viewer only.
+const MAC_SHARES: bool = true
 /// Codes last two minutes. Show a new one just before that.
 const CODE_LIFE: u64 = 115 * SECOND
 
 @derive(Copy, Eq)
-priv enum Ask { List, Pair, Save }
+priv enum Ask { List, Pair, Save, Remove }
 
 priv linear struct Job { child: std.sys.IoChild, out: std.bytes.Bytes }
 
@@ -176,6 +178,13 @@ priv fn recents(mut s: bloodvnc.ui.State, tool: str) needs { std.sys.Process, st
     bloodvnc.ui.update(mut s, .Net(.Recents { machines, now: std.time.wall_ns().to_u64() / SECOND }))
 }
 
+priv fn devices(mut s: bloodvnc.ui.State, tool: str) needs { std.sys.Process } {
+    if !s.can_share { return }
+    let all: Vec<bloodvnc.ui.Device> = []
+    for l in lines(tool, ["devices", "--json"]) { if device(l) is .Some(d) { all.push(d) } }
+    bloodvnc.ui.update(mut s, .Net(.Devices { devices: all }))
+}
+
 /// Asks every saved machine once. Runs when the list comes into view, never on a timer.
 priv fn look(s: bloodvnc.ui.State, mut c: Crew) needs { std.sys.Process } {
     let a: Vec<str> = ["check"]
@@ -253,6 +262,8 @@ priv fn work(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Proc
             }
             .Forget { id } => ask(mut c, .Save, ["forget-host", id.clone()])
             .Look => look(s, mut c)
+            .Devices => devices(mut s, c.tool)
+            .Remove { id } => ask(mut c, .Remove, ["remove-device", id.clone()])
             .Pair { code } => {
                 // From Edit, "Pair again" comes here without connecting first.
                 if place(s.to.address) is .Some(p) { c.place = p; c.id = s.to.id.clone() }
@@ -289,6 +300,11 @@ priv fn hear_ask(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.
     let .Some(code) = check(mut c.ask) else { return false }
     let text = said(mut c.ask)
     stop(std.mem.replace(mut c.ask, Option<Job>.None))
+    if c.asked is .Remove {
+        if code != 0 { bloodvnc.ui.update(mut s, .Net(.Failed { why: .SaveFailed })) }
+        devices(mut s, c.tool)
+        return true
+    }
     if c.asked is .Save {
         if code != 0 { bloodvnc.ui.update(mut s, .Net(.Failed { why: .SaveFailed })); return true }
         recents(mut s, c.tool)
@@ -323,6 +339,7 @@ priv fn hear_host(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys
             changed = true
         }
         if line == "Disconnected" { bloodvnc.ui.update(mut s, .Net(.Peers { peers: [] })); changed = true }
+        if std.text.starts_with(line, "Connected ") { devices(mut s, c.tool) }
         if line == "Code used" || std.text.starts_with(line, "Sharing on port") { share_facts(mut s, mut c); changed = true }
     }
     if s.sharing && std.sys.Clock.now() - c.code_at > CODE_LIFE { share_facts(mut s, mut c); changed = true }
@@ -344,7 +361,7 @@ priv fn tool_path() -> str needs { std.sys.Process } {
 }
 
 pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
-    let s = bloodvnc.ui.State {}
+    let s = bloodvnc.ui.State { can_share: MAC_SHARES || !(std.os.target() is .MacOs) }
     let c = Crew { tool: tool_path(), place: Place { host: "", port: "" }, id: "", look: .None, ask: .None, asked: .List, host: .None, view: .None, tray: .None, menu: "", code_at: 0 }
     defer {
         let Crew { ask, look, host, view, tray, .. } = move c
@@ -359,6 +376,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
         }
     }
     recents(mut s, c.tool)
+    devices(mut s, c.tool)
     stop(std.mem.replace(mut c.tray, start_led(c.tool, ["tray"])))
     let seen = s.screen
     let fresh = true
@@ -382,7 +400,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
             // Looked at twice a turn: a quick failure can leave a screen and come back to it.
             if s.screen != seen { fresh = true; seen = s.screen }
             let front = s.screen is .Home && s.shown && (if r.window(ui.app.MAIN) is .Some(w) { w.focused } else { false })
-            if front && !watched { recents(mut s, c.tool); s.out.push(.Look) }
+            if front && !watched { recents(mut s, c.tool); devices(mut s, c.tool); s.out.push(.Look) }
             watched = front
             let news = work(mut s, mut c)
             if s.screen != seen { fresh = true; seen = s.screen }

@@ -12,9 +12,10 @@ pub fn draw(s: bloodvnc.ui.State, mut v: ui.View<bloodvnc.ui.Msg>) {
             .Pick => pick(mut v, s, l)
             .Edit => edit(mut v, s, l)
             .Changed => changed(mut v, s, l)
+            .Devices => devices(mut v, s, l)
         }
         // While someone is connected this stays visible on every screen.
-        if s.screen is .Home || s.peers.len() > 0 { share(mut v, s, l) }
+        if s.can_share && (s.screen is .Home || s.peers.len() > 0) { share(mut v, s, l) }
     }
 }
 
@@ -67,7 +68,7 @@ priv fn home(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
         v.space()
         quiet_button(mut v, "add", "Add", l, .Add)
     }
-    let side: f32 = if s.sharing { 57.0 + s.share_addresses.len().to_f32() * 32.0 + (if s.share_code.len() > 0 { 40.0 } else { 0.0 }) + s.peers.len().to_f32() * 48.0 } else { 57.0 }
+    let side: f32 = if !s.can_share { -24.0 } else { (if s.devices.len() > 0 { 48.0 } else { 0.0 }) + if s.sharing { 57.0 + s.share_addresses.len().to_f32() * 32.0 + (if s.share_code.len() > 0 { 40.0 } else { 0.0 }) + s.peers.len().to_f32() * 48.0 } else { 57.0 } }
     let room = v.height() - EDGE * 2.0 - 56.0 - 32.0 - 24.0 * 3.0 - side - (if s.trouble is .None | .ShareFailed { 0.0 } else { 44.0 })
     if s.recents.len() == 0 {
         v.col("first", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v => mark(mut v, 96.0, l.mark) }
@@ -258,6 +259,49 @@ priv fn pair(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
     }
 }
 
+/// Who may control this computer, each with a way to end that.
+priv fn devices(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.col("head", ui.Box { gap: 8.0 }) { mut v =>
+        words(mut v, "title", "Paired devices", HUGE, ui.FACE_SEMIBOLD, l.text)
+        v.describe_heading()
+        v.text_box("line", if s.devices.len() == 0 { "No device can connect without a new code." } else { "These can control this computer whenever it's shared." }, .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(BODY, ui.FACE_REGULAR), color: .Some(l.quiet) }))
+    }
+    let sure = s.removing != ""
+    let below: f32 = (if sure { 100.0 } else { 34.0 }) + (if s.trouble is .None { 0.0 } else { 44.0 }) + (if s.peers.len() > 0 { 160.0 + s.share_addresses.len().to_f32() * 32.0 + (if s.share_code.len() > 0 { 40.0 } else { 0.0 }) } else { 0.0 })
+    rows(mut v, s, l, s.devices.len(), 56.0, v.height() - EDGE * 2.0 - 90.0 - 24.0 * 2.0 - below) { mut v, at, top =>
+        let d = s.devices[at].clone()
+        v.row_at("row", at, ui.Box { h: .Fixed { pt: 56.0 }, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            v.col("who", ui.Box { gap: 4.0 }) { mut v =>
+                words(mut v, "name", short(mut v, d.name, v.vp().w - 176.0, ui.Font.sized(BODY, ui.FACE_SEMIBOLD)), BODY, ui.FACE_SEMIBOLD, l.text)
+                if d.last > 0 { words(mut v, "last", ago(s.now, d.last), SMALL, ui.FACE_REGULAR, l.quiet) }
+            }
+            v.space()
+            quiet_button(mut v, "hit", "Remove", l, .Remove(d.id.clone()))
+            step(mut v, at, "hit", top)
+            if at > 0 { v.on_key(.Tab, ui.Mods { shift: true }, .Row { at: at - 1, part: "hit", top }) }
+            if at + 1 < s.devices.len() { v.on_key(.Tab, ui.Mods {}, .Row { at: at + 1, part: "hit", top }) }
+        }
+    }
+    if s.trouble is .SaveFailed {
+        words(mut v, "why", "Couldn't remove it. Try again.", SMALL, ui.FACE_REGULAR, l.text)
+        v.describe_live_polite()
+    }
+    if sure {
+        let name = ""
+        for d in s.devices { if d.id == s.removing { name = d.name.clone() } }
+        v.col("sure", ui.Box { gap: 12.0 }) { mut v =>
+            v.text_box("ask", "Remove $name? It's disconnected at once and needs a new code to come back.", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(BODY, ui.FACE_REGULAR), color: .Some(l.text) }))
+            v.describe_live_polite()
+            v.row("both", ui.Box { gap: 8.0 }) { mut v =>
+                quiet_button(mut v, "keep", "Keep", l, .Back)
+                v.space()
+                quiet_button(mut v, "remove", "Remove", l, .Remove(s.removing.clone()))
+            }
+        }
+    } else { v.row("foot", ui.Box {}) { mut v => quiet_button(mut v, "back", "Back", l, .Back) } }
+}
+
 priv fn share(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
     v.col("share", ui.Box { gap: 8.0 }) { mut v =>
         v.rect("line", ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(l.line) }) })
@@ -286,6 +330,17 @@ priv fn share(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc
                         words(mut v, "who", "${s.peers[i].name} is connected", BODY, ui.FACE_REGULAR, l.text)
                         v.space()
                         quiet_button(mut v, "kick", "Disconnect", l, .Kick(s.peers[i].id))
+                    }
+                }
+            }
+            if s.devices.len() > 0 && s.screen is .Home {
+                v.stack("devices", ui.Box { h: .Fixed { pt: 40.0 } }) { mut v =>
+                    let hit = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 10.0, right: 40.0, bottom: 10.0 }, radius: 8.0, bg: .Some(ui.Color.clear()), color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_MEDIUM) })
+                    v.button_box("hit", "Paired devices", .Fill, .Fill, hit, .Devices)
+                    v.row("over", ui.Box { h: .Fill, align: .Center }) { mut v =>
+                        v.decorative()
+                        v.space()
+                        words(mut v, "count", "${s.devices.len()}", BODY, ui.FACE_REGULAR, l.quiet)
                     }
                 }
             }

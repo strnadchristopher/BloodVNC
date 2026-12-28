@@ -257,6 +257,12 @@ pub fn hidden(s: bloodvnc.ui.State) -> Vec<u64> {
     out
 }
 
+/// Where the device being asked about stands. Past the end when it isn't there.
+priv fn device_at(s: bloodvnc.ui.State) -> u64 {
+    for i in 0..s.devices.len() { if s.devices[i].id == s.removing { return i } }
+    s.devices.len()
+}
+
 priv fn aim_row(mut s: bloodvnc.ui.State, at: u64, part: str) {
     // Rows are named by what they hold, so typing doesn't move the keyboard off one.
     let rows: Vec<u64> = if s.screen is .Pick { hidden(s) } else if s.screen is .Devices { let all: Vec<u64> = []; for i in 0..s.devices.len() { all.push(i) }; all } else { matching(s) }
@@ -355,7 +361,7 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
             if s.saving { return }
             if s.screen is .Devices {
                 s.trouble = .None
-                if s.removing != "" { s.removing = ""; s.aim = typing_place(s) } else { s.screen = .Home }
+                if s.removing != "" { let at = device_at(s); s.removing = ""; aim_row(mut s, at, "hit") } else { s.screen = .Home }
                 return
             }
             if s.screen is .Edit && s.forgetting { s.forgetting = false; s.aim = typing_place(s); return }
@@ -449,12 +455,14 @@ priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
         }
         .Peers { peers } => s.peers = move peers
         .Devices { devices } => {
-            let was = s.removing.clone()
+            let at = device_at(s)
             s.devices = move devices
-            let still = false
-            for d in s.devices { if d.id == was { still = true } }
             // Asking about a device that has gone makes no sense, and one just removed is done.
-            if !still && was != "" { s.removing = ""; s.saving = false; if s.screen is .Devices { s.aim = typing_place(s) } }
+            if s.removing != "" && device_at(s) == s.devices.len() {
+                s.removing = ""
+                s.saving = false
+                if s.screen is .Devices { if s.devices.len() > 0 { aim_row(mut s, at, "hit") } else { s.aim = typing_place(s) } }
+            }
         }
     }
 }

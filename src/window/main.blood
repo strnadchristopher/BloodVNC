@@ -419,6 +419,8 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
             watched = front
             let news = work(mut s, mut c)
             if s.screen != seen { fresh = true; seen = s.screen }
+            // News can move the keyboard too, as when the row it was on has gone.
+            if !s.aim.is_none() { fresh = true }
             if news { r.invalidate_all() }
             // The field has to be on screen before it can take the keyboard.
             if !s.shown { fresh = true }

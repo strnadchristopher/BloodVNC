@@ -86,6 +86,7 @@ typedef struct { float rect[4]; float src[2]; float full, pad; } uniforms;
     CGRect _overlayRect;  // window pixels
     CGSize _drawable, _source;
     BOOL _drawPointer;    // captured, so the host's pointer is drawn by us
+    BOOL _hush;           // just released from a game that may still hold the host's pointer: send no positions
     id<MTLTexture> _pointer;
     bv_cursor _pointerAt;
     bv_view_stats _stats;
@@ -372,6 +373,7 @@ static CGRect fit(CGSize src, CGSize dst) {
     atomic_store(&_polledAt, bvm_now_ns());
     atomic_store(&_holding, YES);
     [self pointerDrawn:YES];
+    [self hush:NO];
     // If this thread hangs, no shortcut could be read. Give the pointer back from another one.
     __weak BVView *weak = self;
     _guard = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
@@ -401,6 +403,7 @@ static CGRect fit(CGSize src, CGSize dst) {
     dispatch_source_cancel(_guard);
     _guard = nil;
     [self pointerDrawn:NO];
+    [self hush:YES];
     [self grab:(_flags & BV_VIEW_GRAB_KEYS) && _window.isKeyWindow];
     _offUnread = YES, _offFresh = YES;
     [self releaseAll];
@@ -412,6 +415,13 @@ static CGRect fit(CGSize src, CGSize dst) {
     _drawPointer = on;
     os_unfair_lock_unlock(&_mu);
     [self redraw];
+}
+
+// A position would jerk the view of a game that holds the pointer. Ends when the host's pointer shows or on a click.
+- (void)hush:(BOOL)on {
+    os_unfair_lock_lock(&_mu);
+    _hush = on && !_pointerAt.visible;
+    os_unfair_lock_unlock(&_mu);
 }
 
 // Where the host's pointer is on this screen, or the middle of the picture. CoreGraphics coordinates.
@@ -546,6 +556,7 @@ static int32_t hotkey(NSEvent *e) {
     // A drag that began on the picture stays the picture's, so its release reaches the host.
     BOOL over = !_buttons && _overlay && CGRectContainsPoint(_overlayRect, p);
     CGRect or = _overlayRect, r = fit(_source, _drawable);
+    BOOL hush = _hush;
     os_unfair_lock_unlock(&_mu);
     if (over || _overlayHover) {
         int32_t phase = !over ? 3 : e.type == NSEventTypeLeftMouseDown ? 1 : e.type == NSEventTypeLeftMouseUp ? 2 : 0;
@@ -560,9 +571,10 @@ static int32_t hotkey(NSEvent *e) {
         return YES;
     }
     if (!value && !(_buttons & held)) return YES;  // pressed on the bar, or before a release
+    if (value == 1) [self hush:NO];
     if (value >= 0) _buttons ^= held;
     if (value >= 0) [self input:(bv_input){.type = BV_IN_BUTTON, .code = (uint32_t)code, .x = x, .y = y, .value = value}];
-    else [self input:(bv_input){.type = BV_IN_MOVE, .x = x, .y = y}];
+    else if (!hush) [self input:(bv_input){.type = BV_IN_MOVE, .x = x, .y = y}];
     return YES;
 }
 
@@ -722,6 +734,7 @@ int32_t bv_view_cursor(uint64_t h, const bv_cursor *c, const uint8_t *bgra, size
         if (drawn) v->_pointer = drawn;
         else seen.hot_x = v->_pointerAt.hot_x, seen.hot_y = v->_pointerAt.hot_y;  // position only
         v->_pointerAt = seen;
+        if (seen.visible) v->_hush = NO;
         BOOL draw = v->_drawPointer;
         os_unfair_lock_unlock(&v->_mu);
         if (draw) [v redraw];

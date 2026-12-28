@@ -20,8 +20,11 @@ static NSString *const kLoginAgent = @"/Library/LaunchAgents/io.github.strnadchr
 - (void)pick:(NSMenuItem *)i { _picked = (int32_t)i.tag; }
 - (void)refresh {
     BOOL on = _who.length || [_status isEqualToString:@"connected"];
-    NSString *symbol = [_status isEqualToString:@"attention"] ? @"exclamationmark.triangle" : on ? @"display.and.arrow.down" : @"display";
-    NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:_title];
+    BOOL attention = [_status isEqualToString:@"attention"];
+    NSImage *img = attention ? nil : [NSImage imageNamed:on ? @"TrayConnectedTemplate" : @"TrayIdleTemplate"];
+    // Our own pictures live in the app bundle; a bare program uses the system's.
+    if (!img) img = [NSImage imageWithSystemSymbolName:attention ? @"exclamationmark.triangle" : on ? @"display.and.arrow.down" : @"display" accessibilityDescription:nil];
+    img.accessibilityDescription = _title;
     img.template = YES;
     _item.button.image = img;
     _item.button.imagePosition = NSImageLeading;

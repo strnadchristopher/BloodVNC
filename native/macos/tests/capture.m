@@ -55,6 +55,12 @@ static void mouse(CGEventType t, double x, double y) {
     CFRelease(c);
 }
 
+static void spot(NSEventType t, double at) {  // the same part of the way across and down
+    NSSize z = w.contentView.bounds.size;
+    [NSApp postEvent:[NSEvent mouseEventWithType:t location:NSMakePoint(z.width * at, z.height * (1 - at)) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
+}
+
 int main(void) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0);
@@ -95,6 +101,37 @@ int main(void) {
         key(NSEventTypeKeyDown, hot, kVK_ANSI_Z);
         pump(20);
         CHECK(find(BV_EV_HOTKEY) >= 0 && ev[find(BV_EV_HOTKEY)].a == 4 && LOOSE, "pressed again it only asks for capture");
+
+        // Nothing has said the host's pointer is visible, as in a game that hides it.
+        spot(NSEventTypeMouseMoved, 0.3);
+        pump(20);
+        CHECK(input(BV_IN_MOVE) < 0, "after the release, moving sends no position to a game that hides the pointer");
+        spot(NSEventTypeLeftMouseDown, 0.3);
+        spot(NSEventTypeLeftMouseUp, 0.3);
+        spot(NSEventTypeMouseMoved, 0.4);
+        pump(20);
+        CHECK(input(BV_IN_BUTTON) >= 0 && !ev[input(BV_IN_BUTTON)].input.flags && input(BV_IN_MOVE) >= 0, "a click on the picture goes through, and moves count again");
+        CHECK(on() && !bv_view_set(v, 0), "capture and release");
+        bv_cursor seen = {.serial = 1, .x = 30000, .y = 30000, .visible = 1};
+        bv_view_cursor(v, &seen, NULL, 0);
+        seen.visible = 0;
+        bv_view_cursor(v, &seen, NULL, 0);
+        spot(NSEventTypeMouseMoved, 0.5);
+        pump(20);
+        CHECK(input(BV_IN_MOVE) >= 0, "moves count again once the host has shown its pointer");
+        CHECK(on() && !bv_view_set(v, 0), "capture and release");
+        static uint8_t bar[64 * 16 * 4];
+        bv_view_overlay(v, 0, 0, 64, 16, bar, sizeof bar);
+        spot(NSEventTypeMouseMoved, 0.005);
+        pump(20);
+        CHECK(find(BV_EV_OVERLAY) >= 0 && input(BV_IN_MOVE) < 0, "the bar still gets the pointer");
+        bv_view_overlay(v, 0, 0, 0, 0, NULL, 0);
+        bv_cursor there = {.serial = 2, .visible = 1};
+        bv_view_cursor(v, &there, NULL, 0);
+        CHECK(on() && !bv_view_set(v, 0), "capture and release with the host's pointer visible");
+        spot(NSEventTypeMouseMoved, 0.6);
+        pump(20);
+        CHECK(input(BV_IN_MOVE) >= 0, "moves count at once");
 
         CHECK(on(), "capture");
         [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidResignActiveNotification object:NSApp];

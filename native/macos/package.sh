@@ -21,9 +21,23 @@ cp "$bin/bloodvnc" "$bin/bloodvnc-window" "$app/Contents/MacOS/"
 strip -x "$app/Contents/MacOS/"*
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/${BUILD:-1}/" "$src/Info.plist" > "$app/Contents/Info.plist"
 cp "$src/$id.host.plist" "$app/Contents/Library/LaunchAgents/"
-cp "$src/$id.login.plist" "$src/login-service.sh" "$app/Contents/Resources/"
+cp "$src/$id.login.plist" "$src/login-service.sh" "$src/AppIcon.icns" "$src/"Tray*Template*.png LICENSE "$app/Contents/Resources/"
+# What is linked into the two programs, with each project's own licence text. A missing one stops the build.
+# There is no wgpu-native here: on the Mac, Blood draws with Metal.
+blood=${BLOOD_HOME:-$HOME/.local/blood-0.0.25}
+section() { printf '\n\n======== %s ========\n\n' "$1"; }
+{
+    echo "BloodVNC includes the following software and font."
+    section "libsodium, https://libsodium.org"
+    tar xzOf "${BLOODVNC_CACHE:-$HOME/.cache/bloodvnc-deps}"/libsodium-*.tar.gz '*/LICENSE'
+    section "Inter, the font, https://rsms.me/inter"
+    cat third_party/Inter-OFL.txt
+    section "Blood, https://github.com/anomalyco/blood"
+    cat "$blood/LICENSE"
+    section "Included in Blood"
+    cat "$blood/THIRD-PARTY-NOTICES.md" "$blood/UNICODE-LICENSE.txt"
+} > "$app/Contents/Resources/THIRD-PARTY.txt"
 chmod 755 "$app/Contents/Resources/login-service.sh"
-[ ! -f "$src/AppIcon.icns" ] || { cp "$src/AppIcon.icns" "$app/Contents/Resources/"; plutil -insert CFBundleIconFile -string AppIcon "$app/Contents/Info.plist"; }
 plutil -lint -s "$app/Contents/Info.plist" "$app/Contents/Library/LaunchAgents/"*.plist "$app/Contents/Resources/"*.plist
 # The inner program first, then the bundle, which seals it.
 sign() {

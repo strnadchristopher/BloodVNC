@@ -9,7 +9,7 @@ me=${HOST_ADDRESS:?this machine, as the Mac reaches it}
 trap 'kill -CONT $host 2>/dev/null; kill $pids 2>/dev/null; sleep 0.5; kill -9 $pids 2>/dev/null; rm -rf "$dir"; ssh "$MAC" "rm -rf $REPO/build/e2e"' EXIT
 unset WAYLAND_DISPLAY; export DISPLAY=:87 XDG_SESSION_TYPE=x11 BV_BACKEND=x11 SDL_VIDEO_DRIVER=x11 BLOODVNC_DATA=$dir
 Xvfb :87 -screen 0 1920x1080x24 -nolisten tcp >"$out/xvfb.log" 2>&1 & pids="$pids $!"; sleep 1
-"$GAME" >"$out/game.log" 2>&1 & pids="$pids $!"; sleep 1.5
+"$GAME" ${GAME_ARGS:-} >"$out/game.log" 2>&1 & pids="$pids $!"; sleep 1.5
 "$LINUX" host --port "$port" >"$out/host.log" 2>&1 & host=$!; pids="$pids $host"; sleep 1.5
 code=$("$LINUX" code)
 read -r -d "" script <<R

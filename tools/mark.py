@@ -40,20 +40,32 @@ while len(left) > 3:
 tris.append(tuple(left))
 total = sum(cross(*(pts[q] for q in t)) / 2 for t in tris)
 assert abs(total - area(pts)) < 1e-6 and len(tris) <= 128, (total, area(pts), len(tris))
+inward = []
+for k in range(len(pts)):
+    a, b, c = pts[k-1], pts[k], pts[(k+1) % len(pts)]
+    ns = []
+    for p, q in ((a, b), (b, c)):
+        dx, dy = q[0]-p[0], q[1]-p[1]; n = (dx*dx + dy*dy) ** .5
+        ns.append((-dy/n, dx/n))
+    mx, my = ns[0][0]+ns[1][0], ns[0][1]+ns[1][1]
+    m = max(mx*mx + my*my, .5) / 2  # corners stop at a sane length
+    inward.append((mx/m, my/m))
 flat = lambda v: ', '.join(v)
 print(f'''/// The logo, as triangles in a box one unit wide. Written by tools/mark.py; don't edit.
 namespace bloodvnc.ui
 
 priv const MARK_POINTS: [f32; {len(pts)*2}] = [{flat(f"{c:.5f}" for p in pts for c in p)}]
+priv const MARK_INWARD: [f32; {len(pts)*2}] = [{flat(f"{c:.4f}" for p in inward for c in p)}]
 priv const MARK_TRIANGLES: [u8; {len(tris)*3}] = [{flat(str(q) for t in tris for q in t)}]
 
-priv fn mark_point(i: u64, size: f32) -> ui.canvas.Pt {{ ui.canvas.Pt.new(MARK_POINTS[i * 2] * size, MARK_POINTS[i * 2 + 1] * size) }}
+/// Half a point inside the outline, so the smoothing line ends exactly on it.
+priv fn mark_point(i: u64, size: f32) -> ui.canvas.Pt {{ ui.canvas.Pt.new(MARK_POINTS[i * 2] * size + MARK_INWARD[i * 2] * 0.5, MARK_POINTS[i * 2 + 1] * size + MARK_INWARD[i * 2 + 1] * 0.5) }}
 
 priv fn mark(mut v: ui.View<bloodvnc.ui.Msg>, size: f32, ink: ui.Color) {{
     v.canvas_static("mark", ui.Size {{ w: size, h: size }}) {{ mut c =>
         for t in 0..{len(tris)}u64 {{ c.tri_solid(mark_point(MARK_TRIANGLES[t * 3].to_u64(), size), mark_point(MARK_TRIANGLES[t * 3 + 1].to_u64(), size), mark_point(MARK_TRIANGLES[t * 3 + 2].to_u64(), size), ink, 0) }}
-        // Triangles have hard edges; a hairline on the outline smooths them.
-        let line = ui.canvas.StrokeStyle {{ width: 0.75, ink, caps: ui.CAP_ROUND }}
+        // Triangles have hard edges; a hairline around them smooths those.
+        let line = ui.canvas.StrokeStyle {{ width: 1.0, ink, caps: ui.CAP_ROUND }}
         for i in 0..{len(pts)}u64 {{
             c.line(mark_point(i, size), mark_point((i + 1) % {len(pts)}, size), line)
         }}

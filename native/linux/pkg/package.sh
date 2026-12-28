@@ -48,7 +48,7 @@ size=$(du -sk "$root" | cut -f1); glibc=$(objdump -T "$root"/usr/bin/* | grep -o
 # Arch
 printf '%s\n' "pkgname = bloodvnc" "pkgbase = bloodvnc" "pkgver = $version-1" "pkgdesc = See and control your other computers" \
     "url = https://github.com/strnadchristopher/BloodVNC" "builddate = $(date +%s)" "packager = BloodVNC" "size = $((size * 1024))" "arch = x86_64" \
-    "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "depend = vulkan-driver" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
+    "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "depend = vulkan-driver" "depend = ttf-font" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
 cat > "$root/.INSTALL" <<'I'
 # The optional login-screen service runs its own copy of the program: keep it current, and take it along on removal.
 post_upgrade() { /usr/bin/bloodvnc --bv-service update || true; }

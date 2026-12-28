@@ -420,6 +420,7 @@ int32_t encode(Stream *s, bool key) {
 SRWLOCK g_ilock = SRWLOCK_INIT;
 bool g_keys[256];
 uint32_t g_buttons;
+int64_t g_rel_x, g_rel_y; // relative motion not sent yet, 16.16
 
 void send_key(uint32_t hid, bool down) {
   INPUT i = {};
@@ -444,6 +445,14 @@ void send_button(uint32_t b, bool down) {
   if (b >= 4) i.mi.mouseData = b == 4 ? XBUTTON1 : XBUTTON2;
   SendInput(1, &i, sizeof i);
 }
+void tap_nothing() {
+  INPUT none[2] = {};
+  none[0].type = none[1].type = INPUT_KEYBOARD;
+  none[0].ki.wVk = none[1].ki.wVk = 0xe8;
+  none[1].ki.dwFlags = KEYEVENTF_KEYUP;
+  SendInput(2, none, sizeof(INPUT));
+}
+
 void move_to(const RECT &r, int x, int y) {
   DPI_AWARENESS_CONTEXT was = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN), vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -460,9 +469,35 @@ void move_to(const RECT &r, int x, int y) {
   if (was) SetThreadDpiAwarenessContext(was);
 }
 void release_everything() { // g_ilock held
+  bool mods = false, others = false;
+  for (uint32_t k = 1; k < 256; k++) if (g_keys[k]) (k >= 0xe0 && k <= 0xe7 ? mods : others) = true;
+  // Letting go of modifiers alone can switch the keyboard language or open Start. An unused key in between prevents it.
+  if (mods && !others) tap_nothing();
   for (uint32_t k = 1; k < 256; k++) if (g_keys[k]) { g_keys[k] = false; send_key(k, false); }
   for (uint32_t b = 1; b <= 5; b++) if (g_buttons >> b & 1) send_button(b, false);
   g_buttons = 0;
+  g_rel_x = g_rel_y = 0;
+}
+
+// Windows keeps simulated keys down when the program that pressed them is killed. The next host lets them go.
+void release_leftovers() {
+  if (!join_input_desktop()) return;
+  static const struct { int vk; DWORD up, data; } buttons[] = {{VK_LBUTTON, MOUSEEVENTF_LEFTUP, 0}, {VK_RBUTTON, MOUSEEVENTF_RIGHTUP, 0}, {VK_MBUTTON, MOUSEEVENTF_MIDDLEUP, 0}, {VK_XBUTTON1, MOUSEEVENTF_XUP, XBUTTON1}, {VK_XBUTTON2, MOUSEEVENTF_XUP, XBUTTON2}};
+  for (auto &b : buttons) if (GetAsyncKeyState(b.vk) < 0) {
+    INPUT i = {};
+    i.type = INPUT_MOUSE; i.mi.dwFlags = b.up; i.mi.mouseData = b.data;
+    SendInput(1, &i, sizeof i);
+  }
+  bool tapped = false;
+  for (int vk = 8; vk < 255; vk++) {
+    if ((vk >= VK_SHIFT && vk <= VK_MENU) || GetAsyncKeyState(vk) >= 0) continue; // the left and right ones follow
+    if (!tapped) { tap_nothing(); tapped = true; }
+    UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    INPUT i = {};
+    i.type = INPUT_KEYBOARD; i.ki.wVk = (WORD)vk; i.ki.wScan = (WORD)(sc & 0xff);
+    i.ki.dwFlags = KEYEVENTF_KEYUP | (sc >> 8 ? KEYEVENTF_EXTENDEDKEY : 0);
+    SendInput(1, &i, sizeof i);
+  }
 }
 
 // ---- The sign that someone is connected, and display change notices ----------------------------
@@ -568,6 +603,7 @@ extern "C" int32_t bv_host_open(void) {
   g_sign.thread = CreateThread(nullptr, 64 << 10, sign_main, ready, 0, nullptr);
   if (g_sign.thread) WaitForSingleObject(ready, 3000);
   CloseHandle(ready);
+  release_leftovers();
   return g_sign.thread ? 0 : bvw_fail(BV_E_FAIL, "could not start the host");
 }
 
@@ -766,7 +802,7 @@ extern "C" int32_t bv_host_input(uint64_t h, const bv_input *e, size_t count) {
       case BV_IN_MOVE: move_to(r, v.x, v.y); break;
       case BV_IN_BUTTON:
         if (v.code < 1 || v.code > 5 || (v.value != 0) == (bool)(g_buttons >> v.code & 1)) break;
-        move_to(r, v.x, v.y);
+        if (!(v.flags & BV_IN_NO_POS)) move_to(r, v.x, v.y);
         g_buttons ^= 1u << v.code;
         send_button(v.code, v.value);
         break;
@@ -778,13 +814,8 @@ extern "C" int32_t bv_host_input(uint64_t h, const bv_input *e, size_t count) {
         break;
       }
       case BV_IN_KEY:
-        if (v.code < 1 || v.code > 255 || (!v.value && !g_keys[v.code])) break;
+        if (v.code < 1 || v.code > 255 || (v.value != 1 && !g_keys[v.code])) break; // a late repeat must not press a released key
         if (v.code == 0x0f && v.value && (g_keys[0xe3] || g_keys[0xe7])) { // Windows ignores a simulated Win+L
-          INPUT none[2] = {}; // an unused key, so letting go of Win doesn't open Start
-          none[0].type = none[1].type = INPUT_KEYBOARD;
-          none[0].ki.wVk = none[1].ki.wVk = 0xe8;
-          none[1].ki.dwFlags = KEYEVENTF_KEYUP;
-          SendInput(2, none, sizeof(INPUT));
           release_everything();
           LockWorkStation();
           break;
@@ -809,15 +840,28 @@ extern "C" int32_t bv_host_input(uint64_t h, const bv_input *e, size_t count) {
       }
       case BV_IN_RELEASE_ALL: release_everything(); break;
       case BV_IN_REL_MOVE: {
+        g_rel_x += v.x; g_rel_y += v.y; // keep the fraction, or slow movement disappears
         INPUT in = {};
         in.type = INPUT_MOUSE;
-        in.mi.dx = v.x / 65536; in.mi.dy = v.y / 65536; in.mi.dwFlags = MOUSEEVENTF_MOVE;
-        SendInput(1, &in, sizeof in);
+        in.mi.dx = (LONG)(g_rel_x / 65536); in.mi.dy = (LONG)(g_rel_y / 65536); in.mi.dwFlags = MOUSEEVENTF_MOVE;
+        g_rel_x %= 65536; g_rel_y %= 65536;
+        if (in.mi.dx || in.mi.dy) SendInput(1, &in, sizeof in);
         break;
       }
     }
   }
   return 0;
+}
+
+extern "C" int32_t bv_host_features(uint64_t h) {
+  Use u(h);
+  HDESK d = u.s ? OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS) : nullptr;
+  if (!d) return 0;
+  wchar_t name[64] = L"";
+  DWORD n;
+  GetUserObjectInformationW(d, UOI_NAME, name, sizeof name, &n);
+  CloseDesktop(d);
+  return wcscmp(name, L"Default") ? 0 : BV_FEATURE_RELATIVE; // not on the sign-in screen or UAC
 }
 
 extern "C" int32_t bv_host_presence(const uint8_t *who, size_t len) {

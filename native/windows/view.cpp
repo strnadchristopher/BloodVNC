@@ -15,7 +15,8 @@
 namespace {
 
 constexpr int kQueue = 512;
-constexpr UINT WM_BV_CURSOR = WM_APP + 1;
+constexpr UINT WM_BV_CURSOR = WM_APP + 1, WM_BV_LET_GO = WM_APP + 2;
+constexpr uint64_t kStuckMs = 1500; // nobody polls the window: give the mouse and keyboard back
 constexpr int kMaxViews = 8;
 
 const char kShader[] = R"(
@@ -41,7 +42,7 @@ struct View {
   HWND hwnd = nullptr;
   uint32_t flags = 0, codec = 0;
   WINDOWPLACEMENT placed = {sizeof(WINDOWPLACEMENT)};
-  HICON icon = nullptr;
+  HICON icon = nullptr, small_icon = nullptr;
 
   // Events for poll.
   SRWLOCK qlock = SRWLOCK_INIT;
@@ -49,15 +50,29 @@ struct View {
   int qhead = 0, qlen = 0;
   HANDLE wake = nullptr;
   bool keys[256] = {};
+  bool muted[256] = {}; // still down after a shortcut or release; ignored until let go
   uint32_t buttons = 0;
   bool focused = false, over_overlay = false, tracking = false;
   HANDLE hook_thread = nullptr;
   DWORD hook_tid = 0;
 
+  // Captured mouse. Any thread may end it; only the main thread starts it.
+  SRWLOCK cap_lock = SRWLOCK_INIT;
+  HWINEVENTHOOK switch_hook = nullptr;
+  volatile bool captured = false;
+  volatile bool hush = false;           // just let go of a game that may still hold the host's pointer
+  POINT let_go_at = {};                 // where the pointer reappears
+  int abs_x = 0, abs_y = 0;             // last position from a device that reports positions
+  bool abs_known = false;
+  volatile LONG64 polled = 0;           // GetTickCount64 at the last poll
+
   // Pointer image.
   SRWLOCK clock = SRWLOCK_INIT;
   HCURSOR cursor = nullptr;
   bool cursor_visible = true;
+  bv_cursor remote = {};      // the host's pointer, drawn into the picture while the mouse is captured
+  uint8_t *remote_px = nullptr;
+  bool remote_new = false;
 
   // Everything drawn. gpu guards the context, the swap chain and the fields below it.
   SRWLOCK dec_lock = SRWLOCK_INIT;
@@ -75,8 +90,8 @@ struct View {
   Com<ID3D11BlendState> blend;
   Com<ID3D11Buffer> constants;
   Com<ID3D11Query> done;
-  Com<ID3D11Texture2D> nv12, luma, chroma, over_tex;
-  Com<ID3D11ShaderResourceView> srv_y, srv_c, over_srv;
+  Com<ID3D11Texture2D> nv12, luma, chroma, over_tex, remote_tex;
+  Com<ID3D11ShaderResourceView> srv_y, srv_c, over_srv, remote_srv;
   bool planes = false;
   uint32_t tex_w = 0, tex_h = 0;
   bool has_frame = false;
@@ -130,6 +145,10 @@ void push(View *v, const bv_event &e) {
     if (v->qlen) { // only the latest position or size matters
       bv_event &last = v->queue[(v->qhead + v->qlen - 1) % kQueue];
       bool move = e.type == BV_EV_INPUT && e.input.type == BV_IN_MOVE && last.type == BV_EV_INPUT && last.input.type == BV_IN_MOVE;
+      if (e.type == BV_EV_INPUT && e.input.type == BV_IN_REL_MOVE && last.type == BV_EV_INPUT && last.input.type == BV_IN_REL_MOVE) {
+        int64_t x = (int64_t)last.input.x + e.input.x, y = (int64_t)last.input.y + e.input.y;
+        if (x == (int32_t)x && y == (int32_t)y) { last.input.x = (int32_t)x; last.input.y = (int32_t)y; return; }
+      }
       if (move || (e.type == BV_EV_RESIZE && last.type == BV_EV_RESIZE)) { last = e; return; }
     }
     if (v->qlen == kQueue) { // nobody is polling: forget the backlog, but leave nothing held down
@@ -147,10 +166,10 @@ void push(View *v, uint32_t type, int a = 0, int b = 0, int c = 0) {
   e.type = type; e.a = a; e.b = b; e.c = c;
   push(v, e);
 }
-void push_input(View *v, uint32_t type, uint32_t code, int x, int y, int value) {
+void push_input(View *v, uint32_t type, uint32_t code, int x, int y, int value, uint32_t flags = 0) {
   bv_event e = {};
   e.type = BV_EV_INPUT;
-  e.input = {type, code, x, y, value, 0};
+  e.input = {type, code, x, y, value, flags};
   push(v, e);
 }
 void release_all(View *v) {
@@ -159,14 +178,66 @@ void release_all(View *v) {
   push_input(v, BV_IN_RELEASE_ALL, 0, 0, 0, 0);
 }
 
+// Keys down right now stay quiet until they are let go, so their repeats never reach the host.
+void mute_held(View *v) { for (int i = 0; i < 256; i++) if (v->keys[i]) v->muted[i] = true; }
+
+// ---- Captured mouse ----------------------------------------------------------------------------
+
+bool grabbing(const View *v) { return v->captured || (v->flags & BV_VIEW_GRAB_KEYS); }
+bool stuck(const View *v) { return GetTickCount64() - (uint64_t)v->polled > kStuckMs; }
+
+void confine(View *v) { // the pointer sits still in the middle, away from hot corners and the taskbar
+  RECT c;
+  GetClientRect(v->hwnd, &c);
+  POINT p = {c.right / 2, c.bottom / 2};
+  ClientToScreen(v->hwnd, &p);
+  RECT r = {p.x, p.y, p.x + 1, p.y + 1};
+  Lock l(v->cap_lock);
+  if (v->captured) ClipCursor(&r);
+}
+
+enum { WHY_USER = 1, WHY_FOCUS, WHY_ERROR, WHY_FLAG };
+
+void let_go(View *v, int why) { // any thread, and it must work while the main thread hangs
+  {
+    Lock l(v->cap_lock);
+    if (!v->captured) return;
+    v->captured = false;
+    { Lock c(v->clock); v->hush = !v->remote.visible; }
+    ClipCursor(nullptr);
+    if (GetForegroundWindow() == v->hwnd) SetCursorPos(v->let_go_at.x, v->let_go_at.y);
+  }
+  if (why == WHY_ERROR) { Lock l(v->qlock); v->qlen = 0; } // nothing typed into a hung window arrives late
+  mute_held(v); // or the next repeat of a held key would press it again
+  release_all(v);
+  push(v, BV_EV_CAPTURE, 0, why);
+  PostMessageW(v->hwnd, WM_BV_LET_GO, 0, 0);
+}
+
+// Which of our shortcuts a key is: by its place on a US keyboard, or by the letter it types here.
+int shortcut(View *v, uint32_t hid) {
+  static const struct { uint8_t hid; char letter; uint8_t what; } all[] = {{0x05, 'B', 1}, {0x09, 'F', 2}, {0x14, 'Q', 3}, {0x1d, 'Z', 4}};
+  UINT letter = MapVirtualKeyExW(bvw_scan_from_hid(hid), MAPVK_VSC_TO_VK_EX, GetKeyboardLayout(GetWindowThreadProcessId(v->hwnd, nullptr)));
+  for (auto &a : all) if (letter == (UINT)a.letter) return a.what;
+  for (auto &a : all) if (hid == a.hid) return a.what;
+  return 0;
+}
+
 void key(View *v, uint32_t hid, bool down) {
   if (!hid || hid > 255) return;
+  if (v->muted[hid]) { if (!down) v->muted[hid] = false; return; }
   bool was = v->keys[hid];
   if (!down && !was) return; // its press happened somewhere else
-  bool ctrl = v->keys[0xe0] || v->keys[0xe4], alt = v->keys[0xe2] || v->keys[0xe6], shift = v->keys[0xe1] || v->keys[0xe5];
-  if (down && ctrl && alt && shift) { // Ctrl+Alt+Shift with B, F or Q stays on this computer
-    int hot = hid == 0x05 ? 1 : hid == 0x09 ? 2 : hid == 0x14 ? 3 : 0;
-    if (hot) { release_all(v); push(v, BV_EV_HOTKEY, hot); return; }
+  bool ctrl = v->keys[0xe0] || v->keys[0xe4], alt = v->keys[0xe2] || v->keys[0xe6], shift = v->keys[0xe1] || v->keys[0xe5], win = v->keys[0xe3] || v->keys[0xe7];
+  if (down && !was && ctrl && alt && shift && !win) {
+    if (int hot = shortcut(v, hid)) { // stays on this computer
+      v->keys[hid] = true;
+      mute_held(v);
+      if (hot == 4 && v->captured) { let_go(v, WHY_USER); return; }
+      release_all(v);
+      push(v, BV_EV_HOTKEY, hot);
+      return;
+    }
   }
   v->keys[hid] = down;
   push_input(v, BV_IN_KEY, hid, 0, 0, down ? was ? 2 : 1 : 0);
@@ -176,7 +247,7 @@ void key(View *v, uint32_t hid, bool down) {
 
 LRESULT CALLBACK hook_proc(int code, WPARAM wp, LPARAM lp) {
   View *v = g_hooked;
-  if (code == HC_ACTION && v && v->focused && (v->flags & BV_VIEW_GRAB_KEYS) && GetForegroundWindow() == v->hwnd) {
+  if (code == HC_ACTION && v && v->focused && grabbing(v) && !stuck(v) && GetForegroundWindow() == v->hwnd) {
     auto *k = (KBDLLHOOKSTRUCT *)lp;
     if (k->vkCode == VK_PACKET) return CallNextHookEx(nullptr, code, wp, lp);
     if (k->scanCode == 0x21d) return 1; // the Ctrl that Windows invents for AltGr
@@ -184,7 +255,13 @@ LRESULT CALLBACK hook_proc(int code, WPARAM wp, LPARAM lp) {
     bool ext = k->flags & LLKHF_EXTENDED;
     if (!scan) { UINT m = MapVirtualKeyW(k->vkCode, MAPVK_VK_TO_VSC_EX); scan = m & 0xff; ext = (m >> 8) == 0xe0; }
     uint32_t hid = bvw_hid_from_scan(scan, ext && scan != 0x36);
-    if (hid) { key(v, hid, wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN); return 1; }
+    if (hid) {
+      static bool kept[256]; // Windows never saw these go down, so it mustn't see them come up, and the reverse
+      bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN, was = kept[hid];
+      kept[hid] = down;
+      key(v, hid, down);
+      if (down || was) return 1;
+    }
   }
   return CallNextHookEx(nullptr, code, wp, lp);
 }
@@ -195,7 +272,12 @@ DWORD WINAPI hook_main(void *ready) {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   HHOOK h = SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, GetModuleHandleW(nullptr), 0);
   SetEvent((HANDLE)ready);
-  while (GetMessageW(&m, nullptr, 0, 0) > 0) {}
+  for (bool run = true; run;) { // wakes by itself only while the mouse is captured
+    View *v = g_hooked;
+    MsgWaitForMultipleObjectsEx(0, nullptr, v && v->captured ? 250 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) if (m.message == WM_QUIT) run = false;
+    if (run && v && v->captured && stuck(v)) let_go(v, WHY_ERROR);
+  }
   if (h) UnhookWindowsHookEx(h);
   return 0;
 }
@@ -241,7 +323,7 @@ HRESULT compile(const char *entry, const char *target, Com<ID3DBlob> &out) {
 }
 
 void gfx_close(View *v) {
-  v->rtv.reset(); v->swap.reset(); v->srv_y.reset(); v->srv_c.reset(); v->over_srv.reset(); v->over_tex.reset();
+  v->rtv.reset(); v->swap.reset(); v->srv_y.reset(); v->srv_c.reset(); v->over_srv.reset(); v->over_tex.reset(); v->remote_srv.reset(); v->remote_tex.reset(); v->remote_new = true;
   v->nv12.reset(); v->luma.reset(); v->chroma.reset(); v->vs.reset(); v->ps_video.reset(); v->ps_picture.reset();
   v->sampler.reset(); v->blend.reset(); v->constants.reset(); v->done.reset();
   if (v->ctx) { v->ctx->ClearState(); v->ctx->Flush(); }
@@ -249,17 +331,18 @@ void gfx_close(View *v) {
   v->tex_w = v->tex_h = 0; v->has_frame = false;
 }
 
-HRESULT overlay_upload(View *v) {
-  v->over_srv.reset(); v->over_tex.reset();
-  if (!v->over_px || !v->dev) return S_OK;
+HRESULT upload(View *v, const uint8_t *px, uint32_t w, uint32_t h, Com<ID3D11Texture2D> &tex, Com<ID3D11ShaderResourceView> &srv) {
+  srv.reset(); tex.reset();
+  if (!px || !v->dev) return S_OK;
   D3D11_TEXTURE2D_DESC d = {};
-  d.Width = v->over_w; d.Height = v->over_h; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  d.Width = w; d.Height = h; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
   d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-  D3D11_SUBRESOURCE_DATA s = {v->over_px, v->over_w * 4, 0};
-  HRESULT hr = v->dev->CreateTexture2D(&d, &s, v->over_tex.out());
-  if (SUCCEEDED(hr)) hr = v->dev->CreateShaderResourceView(v->over_tex.p, nullptr, v->over_srv.out());
+  D3D11_SUBRESOURCE_DATA s = {px, w * 4, 0};
+  HRESULT hr = v->dev->CreateTexture2D(&d, &s, tex.out());
+  if (SUCCEEDED(hr)) hr = v->dev->CreateShaderResourceView(tex.p, nullptr, srv.out());
   return hr;
 }
+HRESULT overlay_upload(View *v) { return upload(v, v->over_px, v->over_w, v->over_h, v->over_tex, v->over_srv); }
 
 HRESULT gfx_open(View *v) {
   UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -352,10 +435,30 @@ HRESULT draw(View *v) {
     RECT r = video_rect(v);
     draw_quad(v, (float)r.left, (float)r.top, (float)(r.right - r.left), (float)(r.bottom - r.top), v->ps_video.p, v->srv_y.p, v->srv_c.p, false);
   }
+  if (v->captured && v->has_frame) { // the local pointer is hidden, so show the host's
+    Lock l(v->clock);
+    const bv_cursor &c = v->remote;
+    if (v->remote_new) { v->remote_new = false; upload(v, v->remote_px, c.width, c.height, v->remote_tex, v->remote_srv); }
+    RECT r = video_rect(v);
+    if (c.visible && v->remote_srv) draw_quad(v, (float)(r.left + (int64_t)c.x * (r.right - r.left - 1) / 65535 - c.hot_x), (float)(r.top + (int64_t)c.y * (r.bottom - r.top - 1) / 65535 - c.hot_y), (float)c.width, (float)c.height, v->ps_picture.p, v->remote_srv.p, nullptr, true);
+  }
   if (v->over_srv) draw_quad(v, (float)v->over_x, (float)v->over_y, (float)v->over_w, (float)v->over_h, v->ps_picture.p, v->over_srv.p, nullptr, true);
   hr = v->swap->Present(0, 0);
   v->ctx->OMSetRenderTargets(0, nullptr, nullptr);
   return hr;
+}
+
+void place_let_go(View *v) { // the host's pointer, or the middle of the picture. No lock held.
+  RECT r;
+  { Lock l(v->gpu); r = video_rect(v); }
+  POINT p = {(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+  {
+    Lock l(v->clock);
+    if (v->remote.visible) p = {(LONG)(r.left + (int64_t)v->remote.x * (r.right - r.left - 1) / 65535), (LONG)(r.top + (int64_t)v->remote.y * (r.bottom - r.top - 1) / 65535)};
+  }
+  ClientToScreen(v->hwnd, &p);
+  Lock l(v->cap_lock);
+  v->let_go_at = p;
 }
 
 void resized(View *v, int w, int h) {
@@ -441,6 +544,20 @@ bool to_video(View *v, int x, int y, int *ox, int *oy) {
 }
 
 void mouse(View *v, HWND h, int x, int y, uint32_t button, bool down) {
+  if (v->captured) { // motion comes from raw_input
+    uint32_t bit = 1u << button;
+    if (!button) { // another program can undo the confinement
+      POINT p = {x, y};
+      RECT c;
+      GetClientRect(h, &c);
+      if (p.x != c.right / 2 || p.y != c.bottom / 2) confine(v);
+      return;
+    }
+    if (down == !!(v->buttons & bit)) return;
+    v->buttons ^= bit;
+    push_input(v, BV_IN_BUTTON, button, 0, 0, down, BV_IN_NO_POS);
+    return;
+  }
   if (!v->tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0}; v->tracking = TrackMouseEvent(&t); }
   if (!v->buttons && (in_overlay(v, x, y) || (v->over_overlay && button && !down))) {
     v->over_overlay = true;
@@ -453,7 +570,11 @@ void mouse(View *v, HWND h, int x, int y, uint32_t button, bool down) {
   if (v->over_overlay) { v->over_overlay = false; push(v, BV_EV_OVERLAY, 0, 0, 3); }
   int rx, ry;
   bool inside = to_video(v, x, y, &rx, &ry);
-  if (!button) { if (inside || v->buttons) push_input(v, BV_IN_MOVE, 0, rx, ry, 0); return; }
+  if (v->hush) { // a position would jerk the view of a game that holds the pointer
+    Lock l(v->clock);
+    if (v->remote.visible || (down && inside)) v->hush = false;
+  }
+  if (!button) { if (!v->hush && (inside || v->buttons)) push_input(v, BV_IN_MOVE, 0, rx, ry, 0); return; }
   uint32_t bit = 1u << button;
   if (down ? !inside : !(v->buttons & bit)) return;
   if (down) { if (!v->buttons) SetCapture(h); v->buttons |= bit; }
@@ -461,11 +582,69 @@ void mouse(View *v, HWND h, int x, int y, uint32_t button, bool down) {
   push_input(v, BV_IN_BUTTON, button, rx, ry, down);
 }
 
+bool raw_mouse(HWND to) {
+  RAWINPUTDEVICE d = {1, 2, to ? 0u : (DWORD)RIDEV_REMOVE, to};
+  return RegisterRawInputDevices(&d, 1, sizeof d);
+}
+
+int32_t capture_start(View *v) {
+  if (v->captured) return 0;
+  if (!v->focused || GetForegroundWindow() != v->hwnd) return bvw_fail(BV_E_AGAIN, "the window needs focus first");
+  mute_held(v);
+  release_all(v);
+  if (GetCapture() == v->hwnd) ReleaseCapture();
+  if (!raw_mouse(v->hwnd)) return bvw_fail(BV_E_FAIL, "could not read the mouse", HRESULT_FROM_WIN32(GetLastError()));
+  if (v->over_overlay) { v->over_overlay = false; push(v, BV_EV_OVERLAY, 0, 0, 3); }
+  v->abs_known = false;
+  InterlockedExchange64(&v->polled, (LONG64)GetTickCount64());
+  hook_set(v, true);
+  { Lock l(v->cap_lock); v->captured = true; v->hush = false; }
+  confine(v);
+  place_let_go(v);
+  { Lock l(v->gpu); draw(v); }
+  if (v->hook_tid) PostThreadMessageW(v->hook_tid, WM_NULL, 0, 0); // start watching for a stuck viewer
+  SetCursor(nullptr);
+  push(v, BV_EV_CAPTURE, 1);
+  return 0;
+}
+
+void raw_input(View *v, HRAWINPUT h) {
+  RAWINPUT r;
+  UINT n = sizeof r;
+  if (!v->captured || GetRawInputData(h, RID_INPUT, &r, &n, sizeof(RAWINPUTHEADER)) == (UINT)-1 || r.header.dwType != RIM_TYPEMOUSE) return;
+  const RAWMOUSE &m = r.data.mouse;
+  int64_t dx = m.lLastX, dy = m.lLastY;
+  if (m.usFlags & MOUSE_MOVE_ABSOLUTE) { // a tablet, a virtual machine or another remote desktop
+    bool all = m.usFlags & MOUSE_VIRTUAL_DESKTOP;
+    int x = (int)(dx * GetSystemMetrics(all ? SM_CXVIRTUALSCREEN : SM_CXSCREEN) / 65535), y = (int)(dy * GetSystemMetrics(all ? SM_CYVIRTUALSCREEN : SM_CYSCREEN) / 65535);
+    dx = v->abs_known ? x - v->abs_x : 0; dy = v->abs_known ? y - v->abs_y : 0;
+    v->abs_x = x; v->abs_y = y; v->abs_known = true;
+  }
+  if (dx > 32767) dx = 32767; else if (dx < -32767) dx = -32767;
+  if (dy > 32767) dy = 32767; else if (dy < -32767) dy = -32767;
+  if (dx || dy) push_input(v, BV_IN_REL_MOVE, 0, (int)dx * 65536, (int)dy * 65536, 0);
+}
+
+View *g_main_view; // for the desktop switch notice, which carries no pointer of ours
+void CALLBACK desktop_switched(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
+  // UAC, the lock screen and Ctrl+Alt+Del take the keyboard without taking focus away.
+  View *v = g_main_view;
+  if (!v) return;
+  if (v->captured) let_go(v, WHY_FOCUS); else if (v->focused) release_all(v);
+  memset(v->muted, 0, sizeof v->muted);
+}
+
 void focus(View *v, bool on) {
   if (v->focused == on) return;
   v->focused = on;
-  if (!on) release_all(v);
-  hook_set(v, on && (v->flags & BV_VIEW_GRAB_KEYS));
+  if (!on) { let_go(v, WHY_FOCUS); release_all(v); }
+  // A key already down when the window comes to the front was not meant for the host.
+  for (UINT i = 0; i < 256; i++) v->muted[i] = false;
+  if (on) for (uint32_t i = 1; i < 256; i++) {
+    UINT vk = MapVirtualKeyW(bvw_scan_from_hid(i), MAPVK_VSC_TO_VK_EX);
+    if (vk && GetAsyncKeyState(vk) < 0) v->muted[i] = true;
+  }
+  hook_set(v, on && grabbing(v));
   push(v, BV_EV_FOCUS, on);
 }
 
@@ -491,6 +670,8 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   auto *v = (View *)GetWindowLongPtrW(h, GWLP_USERDATA);
   if (m == WM_NCCREATE) SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW *)lp)->lpCreateParams);
   if (!v) return DefWindowProcW(h, m, wp, lp);
+  // Typed or clicked while this program hung: too late to be meant for the host.
+  if ((m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_LBUTTONDOWN || m == WM_RBUTTONDOWN || m == WM_MBUTTONDOWN || m == WM_XBUTTONDOWN) && GetTickCount() - (DWORD)GetMessageTime() > kStuckMs) return 0;
   int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
   switch (m) {
     case WM_CLOSE: push(v, BV_EV_CLOSE); return 0;
@@ -499,7 +680,14 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SIZE:
       if (wp == SIZE_MINIMIZED) return 0;
       { Lock l(v->gpu); resized(v, LOWORD(lp), HIWORD(lp)); }
+      if (v->captured) { confine(v); place_let_go(v); }
       push(v, BV_EV_RESIZE, LOWORD(lp), HIWORD(lp), (int)GetDpiForWindow(h) * 1000 / 96);
+      return 0;
+    case WM_MOVE: if (v->captured) { confine(v); place_let_go(v); } return 0;
+    case WM_INPUT: raw_input(v, (HRAWINPUT)lp); break; // DefWindowProc frees it
+    case WM_BV_LET_GO:
+      if (!v->captured) { raw_mouse(nullptr); hook_set(v, v->focused && grabbing(v)); Lock l(v->gpu); draw(v); }
+      SendMessageW(h, WM_BV_CURSOR, 0, 0);
       return 0;
     case WM_DPICHANGED: {
       auto *r = (RECT *)lp;
@@ -523,8 +711,8 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MBUTTONDOWN: case WM_MBUTTONUP: mouse(v, h, x, y, 2, m == WM_MBUTTONDOWN); return 0;
     case WM_RBUTTONDOWN: case WM_RBUTTONUP: mouse(v, h, x, y, 3, m == WM_RBUTTONDOWN); return 0;
     case WM_XBUTTONDOWN: case WM_XBUTTONUP: mouse(v, h, x, y, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? 4 : 5, m == WM_XBUTTONDOWN); return TRUE;
-    case WM_MOUSEWHEEL: push_input(v, BV_IN_SCROLL, 0, 0, -GET_WHEEL_DELTA_WPARAM(wp), 0); return 0;
-    case WM_MOUSEHWHEEL: push_input(v, BV_IN_SCROLL, 0, GET_WHEEL_DELTA_WPARAM(wp), 0, 0); return 0;
+    case WM_MOUSEWHEEL: push_input(v, BV_IN_SCROLL, 0, 0, -GET_WHEEL_DELTA_WPARAM(wp), 0, v->captured ? BV_IN_NO_POS : 0); return 0;
+    case WM_MOUSEHWHEEL: push_input(v, BV_IN_SCROLL, 0, GET_WHEEL_DELTA_WPARAM(wp), 0, 0, v->captured ? BV_IN_NO_POS : 0); return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: { // only when the hook isn't on
       if (wp == VK_PACKET) return 0; // TranslateMessage turns it into WM_CHAR
       if (wp == VK_F4 && m == WM_SYSKEYDOWN) break;
@@ -547,6 +735,7 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_SYSCOMMAND: if ((wp & 0xfff0) == SC_KEYMENU) return 0; break; // Alt never opens a menu
     case WM_SETCURSOR:
+      if (v->captured) { SetCursor(nullptr); return TRUE; }
       if (LOWORD(lp) == HTCLIENT) {
         Lock l(v->clock);
         SetCursor(v->over_overlay ? LoadCursorW(nullptr, IDC_ARROW) : !v->cursor_visible ? nullptr : v->cursor ? v->cursor : LoadCursorW(nullptr, IDC_ARROW));
@@ -611,6 +800,9 @@ DWORD WINAPI draw_loop(void *arg) {
 }
 
 void destroy(View *v) {
+  let_go(v, WHY_FLAG);
+  if (v->switch_hook) UnhookWinEvent(v->switch_hook);
+  if (g_main_view == v) g_main_view = nullptr;
   hook_set(v, false);
   if (v->draw_thread) {
     { Lock l(v->next_lock); v->stop = true; }
@@ -625,8 +817,10 @@ void destroy(View *v) {
   if (v->hwnd) DestroyWindow(v->hwnd);
   if (v->cursor) DestroyCursor(v->cursor);
   if (v->icon) DestroyIcon(v->icon);
+  if (v->small_icon) DestroyIcon(v->small_icon);
   if (v->wake) CloseHandle(v->wake);
   free(v->over_px);
+  free(v->remote_px);
   delete v;
 }
 
@@ -656,7 +850,6 @@ extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title,
   View *v = new View;
   v->flags = cfg->flags; v->codec = cfg->codec;
   v->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  v->icon = bvw_app_icon(32);
   static ATOM cls;
   if (!cls) {
     WNDCLASSEXW wc = {sizeof wc};
@@ -685,8 +878,10 @@ extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title,
   SetWindowPos(v->hwnd, nullptr, mi.rcWork.left + (aw - (int)w - fw) / 2, mi.rcWork.top + (ah - (int)h - fh) / 2, (int)w + fw, (int)h + fh, SWP_NOZORDER | SWP_NOACTIVATE);
   BOOL dark = TRUE;
   DwmSetWindowAttribute(v->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+  v->icon = bvw_icon(BVW_ICON_APP, GetSystemMetricsForDpi(SM_CXICON, dpi));
+  v->small_icon = bvw_icon(BVW_ICON_APP, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
   SendMessageW(v->hwnd, WM_SETICON, ICON_BIG, (LPARAM)v->icon);
-  SendMessageW(v->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)v->icon);
+  SendMessageW(v->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)v->small_icon);
   RECT c;
   GetClientRect(v->hwnd, &c);
   HRESULT hr;
@@ -698,6 +893,9 @@ extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title,
   SetThreadPriority(v->draw_thread, THREAD_PRIORITY_ABOVE_NORMAL);
   { Lock l(g_slots[slot].lock); g_slots[slot].v = v; }
   *out = (uint64_t)slot + 1;
+  g_main_view = v;
+  InterlockedExchange64(&v->polled, (LONG64)GetTickCount64());
+  v->switch_hook = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, nullptr, desktop_switched, 0, 0, WINEVENT_OUTOFCONTEXT);
   if (cfg->flags & BV_VIEW_FULLSCREEN) fullscreen(v, true);
   if (!(cfg->flags & BV_VIEW_HIDDEN)) { ShowWindow(v->hwnd, SW_SHOWNORMAL); SetForegroundWindow(v->hwnd); }
   push(v, BV_EV_RESIZE, v->client_w, v->client_h, (int)dpi * 1000 / 96);
@@ -745,6 +943,7 @@ extern "C" int32_t bv_view_poll(uint64_t view, uint32_t timeout_ms, bv_event *ev
   if (!ev || !max) return bvw_fail(BV_E_INVALID, "no room for events");
   uint64_t end = GetTickCount64() + timeout_ms;
   for (;;) {
+    InterlockedExchange64(&v->polled, (LONG64)GetTickCount64());
     MSG m;
     while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
       if (m.message != WM_KEYDOWN || m.wParam == VK_PACKET) { // plain keys travel as key codes, not text
@@ -770,10 +969,12 @@ extern "C" int32_t bv_view_set(uint64_t view, uint32_t flags) {
   if (!v) return bvw_fail(BV_E_GONE, "the view is closed");
   if (GetWindowThreadProcessId(v->hwnd, nullptr) != GetCurrentThreadId()) return bvw_fail(BV_E_INVALID, "bv_view_set needs the main thread on Windows");
   uint32_t was = v->flags;
-  v->flags = flags;
-  if ((was ^ flags) & BV_VIEW_GRAB_KEYS) { release_all(v); hook_set(v, v->focused && (flags & BV_VIEW_GRAB_KEYS)); }
-  if ((was ^ flags) & BV_VIEW_FULLSCREEN) fullscreen(v, flags & BV_VIEW_FULLSCREEN);
+  v->flags = flags & ~BV_VIEW_CAPTURE;
+  if (!(flags & BV_VIEW_CAPTURE)) let_go(v, WHY_FLAG);
+  if ((was ^ flags) & BV_VIEW_GRAB_KEYS) { release_all(v); hook_set(v, v->focused && grabbing(v)); }
+  if ((was ^ flags) & BV_VIEW_FULLSCREEN) { fullscreen(v, flags & BV_VIEW_FULLSCREEN); push(v, BV_EV_FULLSCREEN, !!(flags & BV_VIEW_FULLSCREEN)); }
   if ((was ^ flags) & BV_VIEW_HIDDEN) { ShowWindow(v->hwnd, flags & BV_VIEW_HIDDEN ? SW_HIDE : SW_SHOW); if (!(flags & BV_VIEW_HIDDEN)) SetForegroundWindow(v->hwnd); }
+  if (flags & BV_VIEW_CAPTURE) return capture_start(v);
   return 0;
 }
 
@@ -816,7 +1017,13 @@ extern "C" int32_t bv_view_cursor(uint64_t view, const bv_cursor *c, const uint8
     Lock l(v->clock);
     if (fresh) { old = v->cursor; v->cursor = fresh; }
     v->cursor_visible = c->visible != 0;
+    if (fresh) {
+      size_t n = (size_t)c->width * c->height * 4;
+      if (auto *px = (uint8_t *)malloc(n)) { memcpy(px, bgra, n); free(v->remote_px); v->remote_px = px; v->remote = *c; v->remote_new = true; }
+    }
+    v->remote.x = c->x; v->remote.y = c->y; v->remote.visible = c->visible;
   }
+  if (v->captured) { place_let_go(v); Lock l(v->gpu); draw(v); }
   PostMessageW(v->hwnd, WM_BV_CURSOR, 0, 0);
   if (old) DestroyCursor(old);
   return 0;

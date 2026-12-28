@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes build/dist/BloodVNC.app and a zip from build/bin/bloodvnc and build/bin/bloodvnc-window.
-#   VERSION=0.1.0 native/macos/package.sh
+#   native/macos/package.sh
 # Every build uses the hardened runtime, so what we test is what we ship. How it is signed:
 #   (nothing)       ad hoc. Loses its privacy approvals on every update; downloads are blocked by Gatekeeper.
 #   KEYCHAIN=file   the throwaway certificate from dev-identity.sh. Approvals should survive rebuilds on that Mac. Add
@@ -10,7 +10,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 bin=${BIN:-build/bin}
-version=${VERSION:-0.0.1}
+version=$(tools/version.sh)
 id=io.github.strnadchristopher.bloodvnc
 dist=build/dist
 app=$dist/BloodVNC.app

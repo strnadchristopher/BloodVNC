@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packs build/bin/*.exe as dist/BloodVNC-vVERSION-windows-x64.zip. Run tools/build-windows.sh first, and sign in between
-# if there is a certificate (tools/sign-windows.ps1). Usage: VERSION=x.y.z tools/package-windows.sh
+# if there is a certificate (tools/sign-windows.ps1). Usage: tools/package-windows.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
-name=BloodVNC-v${VERSION:?set VERSION}-windows-x64
+name=BloodVNC-v$(tools/version.sh)-windows-x64
 blood=${BLOOD_HOME:-$HOME/.local/blood-0.0.25}
 rm -rf "dist/$name" "dist/$name.zip"; mkdir -p "dist/$name/licenses"
 cp build/bin/bloodvnc.exe build/bin/bloodvnc-window.exe LICENSE "dist/$name/"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds build/dist/ packages for Linux x86_64: tar.gz (no sudo), .deb and Arch .pkg.tar.zst.
-#   VERSION=0.1.0 native/linux/pkg/package.sh            in the build container (needs Docker and Blood 0.0.25)
-#   VERSION=0.1.0 native/linux/pkg/package.sh here       on this machine, for its own library versions
+#   native/linux/pkg/package.sh            in the build container (needs Docker and Blood 0.0.25)
+#   native/linux/pkg/package.sh here       on this machine, for its own library versions
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-version=${VERSION:-0.0.1}; here=native/linux/pkg; blood=${BLOOD_HOME:-$HOME/.local/blood-0.0.25}
+version=$(tools/version.sh); here=native/linux/pkg; blood=${BLOOD_HOME:-$HOME/.local/blood-0.0.25}
 if [ "${1:-}" != here ]; then
     docker build -q -t bloodvnc-build22 "$here" >/dev/null
     cache=${BV_CACHE:-$HOME/.cache/bloodvnc-release22}; mkdir -p "$cache"

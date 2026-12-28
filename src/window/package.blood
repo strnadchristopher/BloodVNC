@@ -2,7 +2,7 @@
 /// network and screen work, so the host and viewer never load a UI library.
 Package {
     name: "bloodvnc.window"
-    version: "0.1.0"
+    version: "0.0.12"
     entry: "bloodvnc.window.main"
     ffi: Ffi { symbols: ["pipe", "dup", "dup2"] }
     caps: [.Clock, .Env, .Net, .Process]

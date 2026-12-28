@@ -98,6 +98,17 @@ priv fn stop(move j: Option<Job>) needs { std.sys.Process } {
     }
 }
 
+/// Lets a child live on after this window.
+priv fn let_go(move j: Option<Job>) needs { std.sys.Process } {
+    match move j {
+        .Some(job) => { let Job { child, .. } = move job; match child.detach() { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child, .. } = move error; child.abort() } } }
+        .None => {}
+    }
+}
+
+/// Says in a window of `bloodvnc`'s own why this one can't be used.
+priv fn cannot(tool: str, driver: bool) needs { std.sys.Process } { let_go(start(tool, ["notice", if driver { "bad-driver" } else { "no-driver" }], true)) }
+
 /// Hangs up and lets the child put things back as they were. One that won't leave is stopped.
 priv fn dismiss(move j: Option<Job>) needs { std.sys.Process } {
     match move j {
@@ -370,10 +381,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
         stop(move look)
         dismiss(move host)
         // A remote screen that's open stays open.
-        match move view {
-            .Some(job) => { let Job { child, .. } = move job; match child.detach() { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child, .. } = move error; child.abort() } } }
-            .None => {}
-        }
+        let_go(move view)
     }
     recents(mut s, c.tool)
     devices(mut s, c.tool)
@@ -382,7 +390,9 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
     let fresh = true
     // The list was last looked at while it could be seen and had the keyboard.
     let watched = false
-    provide { ui.WindowHost } {
+    provide { ui.WindowHost, std.os.Libc, Wires } {
+        let ear = listen()
+        let checked = false
         let r = ui.app.Runner.open<ui.app.Main, bloodvnc.ui.Msg>()
         defer r.close()
         r.set_quit_policy(.Explicit)
@@ -395,6 +405,11 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
                 bloodvnc.ui.settle(mut s, mut c)
             },
         ) {
+            if !checked {
+                checked = true
+                let text = heard(mut ear)
+                if cannot_draw(text) || r.has_open_error(ui.app.MAIN) { cannot(c.tool, cannot_draw(text)); return 2 }
+            }
             if r.has_open_error(ui.app.MAIN) { return 2 }
             if s.done { break }
             // Looked at twice a turn: a quick failure can leave a screen and come back to it.

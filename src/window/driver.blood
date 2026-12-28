@@ -1,0 +1,49 @@
+/// Notices a graphics driver that opens a window but can't draw in it. The UI library reports that
+/// only as text on standard error, so on Linux this listens there while the window opens.
+namespace bloodvnc.window
+
+@target(os: "linux")
+shareable extern service Wires {
+    fn pipe(mut fds: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe"
+    fn dup(fd: i32) -> i32 fails { std.os.Errno } = "dup"
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
+}
+
+/// What the UI library says when it can't draw.
+pub fn cannot_draw(said: str) -> bool { std.text.contains(said, "ui wgpu error") || std.text.contains(said, "could not build the renderer") }
+
+/// `old` is the real standard error, `from` where the text can be read. Both -1 when not listening.
+priv struct Ear { old: i32 = -1, from: i32 = -1 }
+
+priv fn listen() -> Ear needs { std.os.Libc, Wires } {
+    if !std.os.linux() { return Ear {} }
+    let fds = std.sys.PipePair { read: -1, write: -1 }
+    try { let _ = Wires.pipe(mut fds)? } catch { _ => return Ear {} }
+    let old = try { Wires.dup(2)? } catch { _ => -1 }
+    if old >= 0 { try { let _ = Wires.dup2(fds.write, 2)? } catch { _ => {} } }
+    std.os.close_quiet(move std.os.from_raw(fds.write))
+    Ear { old, from: fds.read }
+}
+
+/// Gives standard error back, passes on what was said, and returns it.
+priv fn heard(mut e: Ear) -> str needs { std.os.Libc, Wires } {
+    if e.from < 0 || !std.os.linux() { return "" }
+    let out = std.bytes.Bytes.new()
+    if e.old >= 0 {
+        try { let _ = Wires.dup2(e.old, 2)? } catch { _ => {} }
+        std.os.close_quiet(move std.os.from_raw(e.old))
+    }
+    let from = std.os.from_raw(e.from)
+    // The last writer closed just now, so this ends at once.
+    let buf = Vec.filled<u8>(4096, 0)
+    loop {
+        let n = try { std.os.read(from, mut buf.slice_mut(0, 4096))? } catch { _ => 0 }
+        if n == 0 { break }
+        out.push_bytes(buf[0..n])
+    }
+    std.os.close_quiet(move from)
+    e = Ear {}
+    let text = out.into_str_lossy()
+    std.os.write_stderr(text)
+    text
+}

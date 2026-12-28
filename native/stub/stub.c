@@ -60,7 +60,7 @@ int32_t bv_host_input(uint64_t s, const bv_input *e, size_t n) {
 }
 /* BV_STUB_RELATIVE=0 plays a screen that can't, such as a login screen. */
 int32_t bv_host_features(uint64_t s) { return knob("BV_STUB_RELATIVE", 1) ? BV_FEATURE_RELATIVE : 0; }
-int32_t bv_host_presence(const uint8_t *w, size_t n) { return 0; }
+int32_t bv_host_presence(const uint8_t *w, size_t n) { return getenv("BV_STUB_SIGN") ? BV_E_UNSUPPORTED : 0; }
 int32_t bv_clipboard_next(uint32_t ms, uint8_t *b, size_t cap) { nap(ms); return 0; }
 int32_t bv_clipboard_set(const uint8_t *t, size_t n) { return 0; }
 int32_t bv_view_codecs(void) { return BV_CODEC_H264; }
@@ -109,15 +109,23 @@ int32_t bv_view_set(uint64_t v, uint32_t f) { captured = (f & BV_VIEW_CAPTURE) !
 int32_t bv_view_title(uint64_t v, const uint8_t *t, size_t n) { return 0; }
 int32_t bv_view_cursor(uint64_t v, const bv_cursor *c, const uint8_t *b, size_t n) { return 0; }
 /* BV_STUB_OVERLAY=DIR saves every overlay as DIR/NN.pam. */
-int32_t bv_view_overlay(uint64_t v, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *b, size_t n) {
-  static int k; const char *d = getenv("BV_STUB_OVERLAY"); char p[512];
-  if (!d) return 0;
-  fprintf(stderr, "stub view: overlay %d: %ux%u at %d,%d\n", ++k, w, h, x, y);
-  snprintf(p, sizeof p, "%s/%02d.pam", d, k); FILE *f = w ? fopen(p, "wb") : 0; if (!f) return 0;
+static int32_t pam(const char *path, uint32_t w, uint32_t h, const uint8_t *b, size_t n) {
+  FILE *f = w ? fopen(path, "wb") : 0; if (!f) return 0;
   if (n < (size_t)w * h * 4) { fclose(f); return BV_E_INVALID; }
   fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", w, h);
   for (size_t i = 0; i < (size_t)w * h; i++) { const uint8_t *q = b + i * 4; uint8_t o[4] = {0, 0, 0, q[3]}; for (int j = 0; j < 3 && q[3]; j++) o[j] = (uint8_t)(q[2 - j] * 255 / q[3]); fwrite(o, 1, 4, f); }
   fclose(f); return 0;
+}
+int32_t bv_view_overlay(uint64_t v, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *b, size_t n) {
+  static int k; const char *d = getenv("BV_STUB_OVERLAY"); char p[512];
+  if (!d) return 0;
+  fprintf(stderr, "stub view: overlay %d: %ux%u at %d,%d\n", ++k, w, h, x, y);
+  snprintf(p, sizeof p, "%s/%02d.pam", d, k); return pam(p, w, h, b, n);
+}
+/* BV_STUB_SIGN=FILE plays a desktop without a sign of its own, and keeps the picture it was given. */
+int32_t bv_host_sign(uint32_t w, uint32_t h, const uint8_t *b, size_t n) {
+  const char *d = getenv("BV_STUB_SIGN"); if (!d) return -1;
+  fprintf(stderr, "stub host: sign %ux%u\n", w, h); return pam(d, w, h, b, n);
 }
 int32_t bv_view_get_stats(uint64_t v, bv_view_stats *o) { memset(o, 0, sizeof *o); o->last_id = shown; o->dropped = bad; o->presented_at_ns = now(); return 0; }
 int32_t bv_view_close(uint64_t v) { fprintf(stderr, "stub view: shown %llu bad %llu\n", (unsigned long long)shown, (unsigned long long)bad); return 0; }

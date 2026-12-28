@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Turns the letters the viewer's bar uses into src/core/bar_font.blood, so the viewer needs no font library.
 Usage: tools/bar-font.py Inter.ttf   (Inter, SIL Open Font License, third_party/Inter-OFL.txt; needs ImageMagick)"""
-import re, subprocess, sys
+import subprocess, sys
 EM = 96
-text = "".join(re.findall(r'"([^"]*)"', open("src/core/bar.blood").read()))
-want = sorted({c for c in text if 32 < ord(c) < 127} | set("ABCDEFGHIJKLMNOPQRSTUVWXYZ+."))
+# All of them: the sign shows names other computers chose.
+want = [chr(c) for c in range(33, 127)]
 def run(*a): return subprocess.run(a, check=True, stdout=subprocess.PIPE).stdout
 def width(t): return float(run("convert", "-font", sys.argv[1], "-pointsize", str(EM), "-density", "72", "-format", "%[fx:w]", f"label:{t}", "info:"))
 rows = []

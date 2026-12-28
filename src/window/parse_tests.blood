@@ -55,3 +55,8 @@ test "without sharing the tray offers only the window and Quit" {
     let s = bloodvnc.ui.State { can_share: false }
     assert tray_menu(s) == "{\"status\":\"idle\",\"items\":[{\"id\":1,\"text\":\"Open BloodVNC\"},{\"id\":0},{\"id\":4,\"text\":\"Quit\"}]}"
 }
+
+test "a driver that can't draw is told apart from harmless remarks" {
+    assert cannot_draw("ui wgpu error (2): Validation Error")
+    assert !cannot_draw("libEGL warning: something")
+}

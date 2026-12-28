@@ -43,6 +43,7 @@ pub shareable extern service Native {
     fn host_input(stream: u64, events: [Input]) -> i32 = "bv_host_input"
     fn host_features(stream: u64) -> i32 = "bv_host_features"
     fn presence(who: [u8]) -> i32 = "bv_host_presence"
+    fn host_sign(w: u32, h: u32, bgra: [u8]) -> i32 = "bv_host_sign"
     fn clipboard_next(timeout_ms: u32, mut buf: [u8]) -> i32 = "bv_clipboard_next"
     fn clipboard_set(text: [u8]) -> i32 = "bv_clipboard_set"
     fn view_codecs() -> i32 = "bv_view_codecs"

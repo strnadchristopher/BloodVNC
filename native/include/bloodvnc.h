@@ -144,6 +144,10 @@ int32_t bv_host_features(uint64_t stream);
 
 /* Show or clear the "someone is connected" sign. who = "" clears it. */
 int32_t bv_host_presence(const uint8_t *who, size_t len);
+/* Asked for only when bv_host_presence fails: keep this picture (BGRA, premultiplied, drawn at twice normal
+ * size) at the middle of the top edge of every monitor, above all windows, letting clicks through, until a
+ * call with w = 0. Optional: a library without it can't show one (native/common/runtime.c). */
+int32_t bv_host_sign(uint32_t w, uint32_t h, const uint8_t *bgra, size_t len);
 
 /* ---- Clipboard, both ends. UTF-8 text in v1. ---------------------------------------------- */
 /* Waits for a clipboard change not made by bv_clipboard_set. Returns the text length or 0. */

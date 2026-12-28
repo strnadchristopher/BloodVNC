@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=BloodVNC
+Comment=See and control your other computers
+Exec=bloodvnc
+Icon=bloodvnc
+Categories=Network;RemoteAccess;
+Keywords=remote;desktop;screen;vnc;
+StartupWMClass=bloodvnc

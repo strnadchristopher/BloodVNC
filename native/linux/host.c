@@ -18,9 +18,11 @@ typedef struct {
   int32_t (*recover)(uint64_t, uint64_t); int32_t (*tune)(uint64_t, uint32_t, uint32_t); int32_t (*stop)(uint64_t);
   int32_t (*cursor)(uint64_t, uint32_t, uint64_t, bv_cursor *, uint8_t *, size_t);
   int32_t (*input)(uint64_t, const bv_input *, size_t); int32_t (*presence)(const uint8_t *, size_t);
+  int32_t (*features)(uint64_t);
 } backend;
+__attribute__((weak)) int32_t bv_hypr_host_features(uint64_t stream) { return 0; }
 #define B(n, p) { n, p##_host_open, p##_host_close, p##_host_sessions, p##_host_sessions_wait, p##_host_stream_start, \
-  p##_host_stream_next, p##_host_stream_recover, p##_host_stream_tune, p##_host_stream_stop, p##_host_cursor, p##_host_input, p##_host_presence }
+  p##_host_stream_next, p##_host_stream_recover, p##_host_stream_tune, p##_host_stream_stop, p##_host_cursor, p##_host_input, p##_host_presence, p##_host_features }
 /* build.sh sets BV_HAVE_* for the backends in the tree. */
 static const backend all[] = {
 #ifdef BV_HAVE_HYPR
@@ -83,4 +85,5 @@ API int32_t bv_host_stream_tune(uint64_t s, uint32_t k, uint32_t f) { NEED; retu
 API int32_t bv_host_stream_stop(uint64_t s) { NEED; return cur->stop(s); }
 API int32_t bv_host_cursor(uint64_t s, uint32_t t, uint64_t k, bv_cursor *i, uint8_t *b, size_t c) { NEED; return cur->cursor(s, t, k, i, b, c); }
 API int32_t bv_host_input(uint64_t s, const bv_input *e, size_t n) { NEED; return cur->input(s, e, n); }
+API int32_t bv_host_features(uint64_t s) { return cur ? cur->features(s) : 0; }
 API int32_t bv_host_presence(const uint8_t *w, size_t n) { NEED; return cur->presence(w, n); }

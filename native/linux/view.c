@@ -233,7 +233,7 @@ static void push(bv_event e) {
   if (V.qn < 256) V.q[V.qn++] = e;
 }
 static void input(uint32_t type, uint32_t code, int x, int y, int value) {
-  uint32_t flags = type == BV_IN_BUTTON && atomic_load(&V.capture) ? BV_IN_NO_POS : 0;
+  uint32_t flags = (type == BV_IN_BUTTON || type == BV_IN_SCROLL) && atomic_load(&V.capture) ? BV_IN_NO_POS : 0;
   push((bv_event){ .type = BV_EV_INPUT, .input = { .type = type, .code = code, .x = x, .y = y, .value = value, .flags = flags } });
 }
 /* Later releases of these keys are then swallowed, because the host no longer has them down. */
@@ -333,6 +333,7 @@ static void on_event(const SDL_Event *e) {
     push((bv_event){ .type = BV_EV_RESIZE, .a = V.ww, .b = V.wh, .c = (int)(SDL_GetWindowDisplayScale(V.win) * 1000 + 0.5f) });
     break;
   case SDL_EVENT_WINDOW_EXPOSED: redraw(); break;
+  case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: push((bv_event){ .type = BV_EV_FULLSCREEN, .a = e->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN }); break;
   case SDL_EVENT_WINDOW_FOCUS_GAINED: case SDL_EVENT_WINDOW_FOCUS_LOST:
     V.focused = e->type == SDL_EVENT_WINDOW_FOCUS_GAINED;
     if (!V.focused) { capture_end(2); release_all(); }

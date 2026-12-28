@@ -1,4 +1,4 @@
-/* BloodVNC native ABI, version 1. Owned by Core.
+/* BloodVNC native ABI, version 2. Owned by Core.
  *
  * One static library per platform implements this header. Blood calls it; it never calls back.
  * Rules
@@ -21,7 +21,7 @@
 extern "C" {
 #endif
 
-#define BV_ABI_VERSION 1
+#define BV_ABI_VERSION 2
 
 enum {
   BV_E_FAIL = -1,        /* unspecified; see bv_last_error */
@@ -63,20 +63,22 @@ typedef struct bv_frame {
 /* ---- Input ------------------------------------------------------------------------------- */
 enum {
   BV_IN_MOVE = 1,    /* x, y */
-  BV_IN_BUTTON = 2,  /* code: 1 left 2 middle 3 right 4 back 5 forward; value 1 down, 0 up; x, y unless BV_IN_NO_POS */
+  BV_IN_BUTTON = 2,  /* code: 1 left 2 middle 3 right 4 back 5 forward; value 1 down, 0 up; x, y */
   BV_IN_SCROLL = 3,  /* x, y: 1/120 of a wheel notch, positive right and down */
   BV_IN_KEY = 4,     /* code: USB HID usage (page 7), a physical key; value 1 down, 0 up, 2 repeat */
   BV_IN_TEXT = 5,    /* code: one Unicode scalar, for IME or pasted text */
   BV_IN_RELEASE_ALL = 6, /* release every held key and button; sent on blur and disconnect */
-  BV_IN_REL_MOVE = 7 /* x, y: relative pixels, 16.16 fixed point */
+  BV_IN_REL_MOVE = 7 /* x, y: raw mouse counts since the last one, 16.16 fixed point, no acceleration
+                      * added and not scaled by picture or display size. Add pending ones, never drop one. */
 };
+enum { BV_IN_NO_POS = 1u << 0 }; /* on BUTTON and SCROLL: ignore x, y as a position and leave the pointer where it is.
+                                  * SCROLL still scrolls by its x, y. */
 /* 24 bytes. Absolute x and y are 0..65535 across the video image, whatever its pixel size. */
 typedef struct bv_input {
   uint32_t type, code;
   int32_t x, y, value;
   uint32_t flags; /* BV_IN_NO_POS or 0 */
 } bv_input;
-enum { BV_IN_NO_POS = 1 }; /* ignore x and y: act wherever the pointer is */
 
 /* ---- Host: what this machine can show, and streams of it ---------------------------------- */
 /* Open the backend. Picks the right one for the running session. */
@@ -132,7 +134,13 @@ typedef struct bv_cursor {
  * serial differs from known_serial, 1 when only position or visibility changed, 0 on timeout. */
 int32_t bv_host_cursor(uint64_t stream, uint32_t timeout_ms, uint64_t known_serial, bv_cursor *info, uint8_t *buf, size_t cap);
 
+/* Calls may come from different threads, but never two at once while a viewer is connected. */
 int32_t bv_host_input(uint64_t stream, const bv_input *events, size_t count);
+
+/* What this stream's screen can do right now, as a mask. Asked about four times a second, so answer
+ * from memory and never wait. 0 for a stream that has stopped. Optional: a library without it counts as 0 (native/common/runtime.c). */
+enum { BV_FEATURE_RELATIVE = 1u << 0 }; /* takes BV_IN_REL_MOVE and obeys BV_IN_NO_POS */
+int32_t bv_host_features(uint64_t stream);
 
 /* Show or clear the "someone is connected" sign. who = "" clears it. */
 int32_t bv_host_presence(const uint8_t *who, size_t len);
@@ -147,10 +155,12 @@ int32_t bv_clipboard_set(const uint8_t *text, size_t len);
  * on any thread. */
 int32_t bv_view_codecs(void); /* mask this machine can decode, hardware first */
 
-enum { BV_VIEW_FULLSCREEN = 1u << 0, BV_VIEW_GRAB_KEYS = 1u << 1, BV_VIEW_HIDDEN = 1u << 2,
-  /* Lock and hide the local pointer; movement arrives as BV_IN_REL_MOVE and buttons with BV_IN_NO_POS. The window ends
-   * this by itself on its release shortcut and on focus loss, then says so with BV_EV_CAPTURE. */
-  BV_VIEW_CAPTURE = 1u << 3
+enum {
+  BV_VIEW_FULLSCREEN = 1u << 0,
+  BV_VIEW_GRAB_KEYS = 1u << 1,
+  BV_VIEW_HIDDEN = 1u << 2,
+  BV_VIEW_CAPTURE = 1u << 3 /* hide and hold the local pointer, send BV_IN_REL_MOVE instead of BV_IN_MOVE,
+                             * and put BV_IN_NO_POS on buttons and wheel */
 };
 /* 32 bytes */
 typedef struct bv_view_config {
@@ -170,9 +180,12 @@ enum {
   BV_EV_CLOSE = 3,
   BV_EV_FOCUS = 4,      /* a: 1 gained, 0 lost */
   BV_EV_OVERLAY = 5,    /* pointer inside the overlay; a, b: pixel in it; c: 0 move 1 down 2 up 3 leave */
-  BV_EV_HOTKEY = 6,     /* a: 1 toggle the bar, 2 toggle full screen, 3 disconnect, 4 start capture */
+  BV_EV_HOTKEY = 6,     /* a: 1 show the bar, 2 toggle full screen, 3 disconnect, 4 please capture the mouse.
+                         * The shortcut pressed while captured frees the mouse at once and sends only CAPTURE 0. */
   BV_EV_NEED_KEY = 7,   /* decoder reset, ask the host to recover */
-  BV_EV_CAPTURE = 8     /* a: 1 on, 0 off; b, why off: 1 the user, 2 focus lost, 3 error, 4 flag cleared */
+  BV_EV_CAPTURE = 8,    /* a: 1 on, 0 off; b, when off: 1 user, 2 focus lost, 3 error, 4 bv_view_set. The mouse
+                         * is already free when "off" arrives, and RELEASE_ALL came before it. */
+  BV_EV_FULLSCREEN = 9  /* a: 1 on, 0 off. Every change, also ones the system or the window's own button made */
 };
 /* 40 bytes */
 typedef struct bv_event {
@@ -182,7 +195,10 @@ typedef struct bv_event {
 } bv_event;
 /* Pumps the window and returns how many events were written. */
 int32_t bv_view_poll(uint64_t view, uint32_t timeout_ms, bv_event *events, size_t max);
-int32_t bv_view_set(uint64_t view, uint32_t flags); /* BV_VIEW_* */
+/* The full set of BV_VIEW_* wanted; act only on bits that differ from the window's real state. Main thread.
+ * Capture can end by itself. A flag that says CAPTURE again must not bring it back without a call.
+ * CAPTURE without focus gives BV_E_AGAIN, and BV_E_UNSUPPORTED where it can't work; other bits still apply. */
+int32_t bv_view_set(uint64_t view, uint32_t flags);
 int32_t bv_view_title(uint64_t view, const uint8_t *title, size_t len);
 /* The remote pointer, drawn as the local OS cursor so it moves with no network delay. */
 int32_t bv_view_cursor(uint64_t view, const bv_cursor *info, const uint8_t *bgra, size_t len);

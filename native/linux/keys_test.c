@@ -1,4 +1,5 @@
-/* Test helper: acts as a person at the current session. usage: keys_test text STRING | key HID... (held together) | click X Y (pixels) */
+/* Test helper: acts as a person at the current session. usage: keys_test text STRING | key HID... (held together) | click X Y (pixels)
+ * | look DX DY N (relative steps) | shoot SECONDS (W held, two clicks) */
 #include "bloodvnc.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,13 @@ int main(int argc, char **argv) {
     bv_host_input(0, &e, 1); usleep(150000);
     e.type = BV_IN_BUTTON; e.code = 1;
     for (e.value = 1; e.value >= 0; e.value--) { bv_host_input(0, &e, 1); usleep(80000); }
+  } else if (!strcmp(argv[1], "look") && argc > 4) {
+    bv_input e = { .type = BV_IN_REL_MOVE, .x = atoi(argv[2]) * 65536, .y = atoi(argv[3]) * 65536 };
+    for (int i = atoi(argv[4]); i > 0; i--) { bv_host_input(0, &e, 1); usleep(4000); }
+  } else if (!strcmp(argv[1], "shoot")) { /* hold W, click twice, let go only of the button */
+    key(26, 1); bv_input e = { .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS };
+    for (int i = 0; i < 4; i++) { e.value = !(i & 1); bv_host_input(0, &e, 1); usleep(60000); }
+    sleep(argc > 2 ? (unsigned)atoi(argv[2]) : 1); key(26, 0);
   } else if (!strcmp(argv[1], "key")) {
     for (int i = 2; i < argc; i++) key((uint32_t)strtoul(argv[i], NULL, 0), 1);
     for (int i = argc - 1; i > 1; i--) key((uint32_t)strtoul(argv[i], NULL, 0), 0);

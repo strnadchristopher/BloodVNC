@@ -525,4 +525,5 @@ int32_t bv_x11_host_input(uint64_t id, const bv_input *ev, size_t n) {
   pthread_mutex_unlock(&in_lock);
   return 0;
 }
+int32_t bv_x11_host_features(uint64_t id) { stream *s = hold(id); if (!s) return 0; release(s); return BV_FEATURE_RELATIVE; }
 int32_t bv_x11_host_presence(const uint8_t *who, size_t len) { return bv_set_error(BV_E_UNSUPPORTED, "the tray shows this on X11"); }

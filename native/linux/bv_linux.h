@@ -30,5 +30,6 @@ int bv_dl_xkbcommon(void); int bv_dl_wayland_client(void); int bv_dl_systemd(voi
   int32_t p##_host_stream_recover(uint64_t, uint64_t); int32_t p##_host_stream_tune(uint64_t, uint32_t, uint32_t); \
   int32_t p##_host_stream_stop(uint64_t); \
   int32_t p##_host_cursor(uint64_t, uint32_t, uint64_t, bv_cursor *, uint8_t *, size_t); \
-  int32_t p##_host_input(uint64_t, const bv_input *, size_t); int32_t p##_host_presence(const uint8_t *, size_t);
+  int32_t p##_host_input(uint64_t, const bv_input *, size_t); int32_t p##_host_presence(const uint8_t *, size_t); \
+  int32_t p##_host_features(uint64_t);
 #endif

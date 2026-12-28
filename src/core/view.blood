@@ -45,7 +45,15 @@ priv struct Seen {
     over: std.sync.Atomic<bool>
     /// The latest round trip. Input takes the same way, so it waits as long.
     reply: std.sync.Atomic<u64>
+    /// When anything last came from the host.
+    heard: std.sync.Atomic<u64>
+    /// What the host's screen can do, plus `ANSWERED`. 0 means the host is too old to say.
+    features: std.sync.Atomic<u64>
 }
+
+const ANSWERED: u64 = 1 << 32
+/// A captured mouse is let go when the host is quiet this long. It answers a ping twice a second.
+const STALL_NS: u64 = 2_000_000_000
 
 /// An address or a name, as something to connect to. IPv4 first: the video socket is IPv4.
 priv fn locate(address: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dns } fails { ViewError } {
@@ -123,14 +131,15 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
     cfg.codecs = Native.view_codecs().to_u32()
     let first = join(dir, o)?
     let handle = [0u64]
-    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: 2 | (if o.fullscreen { 1 } else { 0 }) }
+    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: VIEW_GRAB_KEYS | (if o.fullscreen { VIEW_FULLSCREEN } else { 0 }) }
     if Native.view_open(shape, std.bytes.of_str("${o.address} - BloodVNC"), mut handle) < 0 { leave(move first); fail .Window }
     let window = handle[0]
     defer { let _ = Native.view_close(window) }
+    let flags = shape.flags
     let report = report_new()
     defer report_drop(move report)
 
-    if view_session(move first, dir, report, o, window, mut cfg)? { return }
+    if view_session(move first, dir, report, o, window, mut cfg, mut flags)? { return }
     // The connection dropped. Keep the window, with its last picture, and keep trying until it is closed.
     let again = o
     again.code = ""
@@ -138,7 +147,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
     let wait: u64 = 300
     loop {
         let _ = Native.view_title(window, std.bytes.of_str("Reconnecting to ${o.address} - BloodVNC"))
-        if closed_while_waiting(window, wait) { return }
+        if closed_while_waiting(window, wait, mut flags) { return }
         wait = std.num.min(wait * 2, 3_000)
         let next = try { join(dir, again)? } catch {
             ViewError.HostChanged => fail .HostChanged,
@@ -147,24 +156,45 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
         }
         let _ = Native.view_title(window, std.bytes.of_str("${o.address} - BloodVNC"))
         wait = 300
-        if view_session(move next, dir, report, o, window, mut cfg)? { return }
+        if view_session(move next, dir, report, o, window, mut cfg, mut flags)? { return }
     }
 }
 
 /// Keeps the window alive between attempts. True when the user closed it.
-priv fn closed_while_waiting(window: u64, ms: u64) -> bool needs { std.sys.Clock, Native } {
+priv fn closed_while_waiting(window: u64, ms: u64, mut flags: u32) -> bool needs { std.sys.Clock, Native } {
     let events = Vec.filled<ViewEvent>(64, ViewEvent {})
     let until = now_ns() + ms * 1_000_000
     while now_ns() < until {
         let n = Native.view_poll(window, 50, mut events.items.slice_mut(0, 64))
         if n < 0 { return true }
-        for i in 0..n.to_u64() { if events[i].kind == 3 || (events[i].kind == 6 && events[i].a == 3) { return true } }
+        for i in 0..n.to_u64() {
+            if events[i].kind == 3 || (events[i].kind == 6 && events[i].a == 3) { return true }
+            window_flags(window, events[i], mut flags)
+        }
     }
     false
 }
 
+/// Follows the window's own state, and does the full-screen shortcut. `flags` is what the window has now.
+priv fn window_flags(window: u64, e: ViewEvent, mut flags: u32) needs { Native } {
+    match e.kind {
+        6 => if e.a == 2 {
+            let next = flags ^ VIEW_FULLSCREEN
+            if Native.view_set(window, next) >= 0 { flags = next }
+        }
+        8 => flags = if e.a == 1 { flags | VIEW_CAPTURE } else { flags & ~VIEW_CAPTURE },
+        9 => flags = if e.a == 1 { flags | VIEW_FULLSCREEN } else { flags & ~VIEW_FULLSCREEN },
+        _ => {}
+    }
+}
+
+/// Lets the mouse go. The window says when it is done.
+priv fn uncapture(window: u64, flags: u32) needs { Native } {
+    if flags & VIEW_CAPTURE != 0 { let _ = Native.view_set(window, flags & ~VIEW_CAPTURE) }
+}
+
 /// One connection, start to end. True when it ended on purpose, false when it dropped.
-priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, window: u64, mut cfg: StreamConfig) -> bool needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
+priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, window: u64, mut cfg: StreamConfig, mut flags: u32) -> bool needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let Joined { fd, opened, session, .. } = move j
     defer shut(move fd)
     let Opened { tx, rx, udp_send, udp_recv, .. } = move opened
@@ -184,6 +214,7 @@ priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, w
         bytes: std.sync.Atomic.new<u64>(0), age_sum: std.sync.Atomic.new<u64>(0), age_max: std.sync.Atomic.new<u64>(0), lost: std.sync.Atomic.new<u64>(0),
         asked_at: std.sync.Atomic.new<u64>(0), repairs: std.sync.Atomic.new<u64>(0), slow: std.sync.Atomic.new(true),
         frames_in: std.sync.Mutex.new(assembler()), out: std.sync.Mutex.new(packet_sender(session, udp_send.clone())), over: std.sync.Atomic.new(false), reply: std.sync.Atomic.new<u64>(0),
+        heard: std.sync.Atomic.new<u64>(now_ns()), features: std.sync.Atomic.new<u64>(0),
     }
     defer {
         let Seen { tx, frames_in, out, .. } = move s
@@ -204,7 +235,8 @@ priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, w
                 }
             } catch { _ => {} }
         }
-        let by_user = window_loop(s, fd, window, mut cfg, o.match_window)
+        let by_user = window_loop(s, fd, window, mut cfg, mut flags, o.match_window)
+        uncapture(window, flags)
         s.alive.store(false, .Release)
         if by_user { try { tell(s, fd, MSG_BYE, b"")? } catch { _ => {} } }
         std.tasks.Task.cancel(move net)
@@ -219,7 +251,7 @@ priv fn tell(s: Seen, fd: std.os.Fd, kind: u8, body: [u8]) needs { std.sys.Net, 
 }
 
 /// Runs the window on this thread. Returns whether the user closed it.
-priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, match_window: bool) -> bool needs { std.sys.Net, std.sys.Clock, Sodium, Native } {
+priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, mut flags: u32, match_window: bool) -> bool needs { std.sys.Net, std.sys.Clock, Sodium, Native } {
     let start_at: u64 = if match_window { now_ns() + 150_000_000 } else { now_ns() }
     let events = Vec.filled<ViewEvent>(64, ViewEvent {})
     try {
@@ -232,14 +264,16 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
             }
             let n = Native.view_poll(window, if start_at != 0 { 10 } else { 100 }, mut events.items.slice_mut(0, 64))
             if n < 0 { return true }
-            let out = std.bytes.Bytes.new()
+            let can = s.features.load(.Acquire)
+            let relative = can & FEATURE_RELATIVE.to_u64() != 0
+            if !relative || since(now_ns(), s.heard.load(.Relaxed)) > STALL_NS { uncapture(window, flags) }
+            let out: Vec<Input> = []
             for i in 0..n.to_u64() {
                 let e = events[i]
+                window_flags(window, e, mut flags)
                 match e.kind {
-                    1 => {
-                        // Only the newest of a run of moves matters.
-                        let stale = e.in_kind == 1 && i + 1 < n.to_u64() && events[i + 1].kind == 1 && events[i + 1].in_kind == 1
-                        if !stale { put_input(mut out, Input { kind: e.in_kind, code: e.in_code, x: e.in_x, y: e.in_y, value: e.in_value }) }
+                    1 => if e.in_kind != 7 || relative {
+                        queue_input(mut out, Input { kind: e.in_kind, code: e.in_code, x: e.in_x, y: e.in_y, value: e.in_value, flags: e.in_flags })
                     }
                     2 => if match_window && e.a >= 320 && e.b >= 200 {
                         let w = (e.a.to_u32() / 2) * 2
@@ -252,13 +286,24 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
                         }
                     }
                     3 => return true,
-                    4 => if e.a == 0 { put_input(mut out, Input { kind: 6 }) }
-                    6 => if e.a == 3 { return true }
+                    4 => if e.a == 0 { out.push(Input { kind: 6 }) }
+                    6 => {
+                        if e.a == 3 { return true }
+                        if e.a == 4 && relative { let _ = Native.view_set(window, flags | VIEW_CAPTURE) }
+                    }
                     7 => ask(s, fd, 0)?,
+                    8 => {
+                        if e.a == 0 { out.push(Input { kind: 6 }) }
+                        if can & ANSWERED != 0 { tell(s, fd, MSG_CAPTURED, [if e.a == 1 { 1u8 } else { 0u8 }])? }
+                    }
                     _ => {}
                 }
             }
-            if out.len() > 0 { tell(s, fd, MSG_INPUT, out)? }
+            if out.len() > 0 {
+                let b = std.bytes.Bytes.new()
+                for i in out { if can & ANSWERED != 0 { put_input_flags(mut b, i) } else { put_input(mut b, i) } }
+                tell(s, fd, if can & ANSWERED != 0 { MSG_INPUT_FLAGS } else { MSG_INPUT }, b)?
+            }
         }
     } catch { _ => {} }
     false
@@ -334,6 +379,7 @@ priv fn view_video(s: Seen, report: Report, fd: std.os.Fd, udp: std.os.Fd, windo
         try { let _ = std.sys.Net.recv_from(udp, mut buf, 2048)? } catch { _ => { pause(5_000)?; continue } }
         let body = try { packet_open(mut rx, buf)? } catch { _ => continue }
         s.video.store(now_ns(), .Relaxed)
+        s.heard.store(now_ns(), .Relaxed)
         receive(s, report, fd, window, body, .None)?
     }
     fail .Closed
@@ -361,6 +407,7 @@ priv fn view_control(s: Seen, report: Report, fd: std.os.Fd, window: u64, move r
     defer s.alive.store(false, .Release)
     loop {
         let m = link_recv(fd, mut rx, 32 * 1024 * 1024)?
+        s.heard.store(now_ns(), .Relaxed)
         match m.kind {
             MSG_VIDEO => if m.body.len() > 4 {
                 let r = std.bytes.Reader.new(m.body)
@@ -389,11 +436,17 @@ priv fn view_control(s: Seen, report: Report, fd: std.os.Fd, window: u64, move r
                 if m.kind == MSG_STARTED {
                     let r = std.bytes.Reader.new(m.body)
                     let epoch = r.u32_le() ?? 0
+                    // No stream, nothing to capture for. The next stream says what it can do.
+                    if epoch == 0 && s.features.load(.Acquire) != 0 { s.features.store(ANSWERED, .Release) }
                     s.frames_in.with { mut a => if expect_epoch(mut a, epoch) { s.last.store(0, .Release); s.epoch.store(epoch.to_u64(), .Release) } }
                 }
                 let text = if m.kind == MSG_DENIED { m.body[0..] } else if m.body.len() > 4 { m.body[4..] } else { b"" }
                 if text.len() > 0 { try { std.sys.Stdio.write_err_bytes("host: ${clean_name(text)}\n")? } catch { _ => {} } }
                 if m.kind == MSG_DENIED { s.over.store(true, .Release); fail .Refused }
+            }
+            MSG_FEATURES => if m.body.len() >= 4 {
+                let r = std.bytes.Reader.new(m.body)
+                s.features.store(ANSWERED | (r.u32_le() ?? 0).to_u64(), .Release)
             }
             MSG_BYE => { s.over.store(true, .Release); fail .Closed }
             _ => {}

@@ -20,6 +20,12 @@ pub const MSG_PING: u8 = 16
 pub const MSG_PONG: u8 = 17
 /// Reserved: lossless pixels for a still picture.
 pub const MSG_REFINE: u8 = 18
+/// Host to viewer: a mask of what the current screen can do. Hosts up to v0.0.5 never send it. Longer bodies are fine.
+pub const MSG_FEATURES: u8 = 19
+/// Input with flags. Only for a host that sent MSG_FEATURES.
+pub const MSG_INPUT_FLAGS: u8 = 20
+/// Viewer to host: one byte, 1 while the mouse is captured. Only for a host that sent MSG_FEATURES.
+pub const MSG_CAPTURED: u8 = 21
 
 pub const FRAME_HEADER: u64 = 48
 const FRAG_HEADER: u64 = 17
@@ -94,6 +100,42 @@ pub fn get_inputs(data: [u8]) -> Vec<Input> {
         if i.kind >= 1 && i.kind <= 7 { out.push(i) }
     }
     out
+}
+
+/// The layout with flags, 24 bytes each.
+pub fn put_input_flags(mut b: std.bytes.Bytes, i: Input) {
+    put_input(mut b, i)
+    b.push_u32_le(i.flags)
+}
+
+pub fn get_inputs_flags(data: [u8]) -> Vec<Input> {
+    let out: Vec<Input> = []
+    if data.len() % 24 != 0 || data.len() > 24 * 1024 { return out }
+    let r = std.bytes.Reader.new(data)
+    while r.remaining() >= 24 {
+        let i = Input { kind: r.u32_le() ?? 0, code: r.u32_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, value: r.i32_le() ?? 0, flags: (r.u32_le() ?? 0) & 1 }
+        if i.kind >= 1 && i.kind <= 7 { out.push(i) }
+    }
+    out
+}
+
+/// Queues input for sending. In a run of moves only the newest position matters, but relative ones add up.
+pub fn queue_input(mut q: Vec<Input>, i: Input) {
+    if q.len() > 0 {
+        let last = q[q.len() - 1]
+        if i.kind == 1 && last.kind == 1 { q[q.len() - 1] = i; return }
+        if i.kind == 7 && last.kind == 7 {
+            let x = last.x.to_i64() + i.x.to_i64()
+            let y = last.y.to_i64() + i.y.to_i64()
+            let top: i64 = 2147483647
+            if x <= top && x >= -top && y <= top && y >= -top {
+                q[q.len() - 1].x = x.to_i32()
+                q[q.len() - 1].y = y.to_i32()
+                return
+            }
+        }
+    }
+    q.push(i)
 }
 
 pub fn put_cursor(mut b: std.bytes.Bytes, c: Cursor, image: [u8]) {

@@ -1,5 +1,6 @@
 /* Mouse look, host side, on an isolated desktop: a window locks the pointer the way a game does and counts the movement the
- * host delivers. Works with every Linux host backend. usage: rel_test */
+ * host delivers. Works with every Linux host backend. usage: rel_test | rel_test game
+ * "game" only plays the game: it locks the pointer and prints a running total whenever something happened. */
 #include "bloodvnc.h"
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -29,7 +30,22 @@ static void look(double dx, double dy, int n) {
   for (int i = 0; i < n; i++) { if (bv_host_input(s, &e, 1) < 0) { fail("input"); bad++; return; } drain(2); }
   drain(200);
 }
-int main(void) {
+static int game(void) {
+  SDL_Window *w; SDL_SetHint(SDL_HINT_APP_ID, "bv-test"); SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES); int w_down = 0;
+  if (!SDL_Init(SDL_INIT_VIDEO) || !(w = SDL_CreateWindow("bv-test", 800, 600, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_OPENGL))) return 1;
+  for (int k = 0, was = -1;; k++) {
+    show(w, 0.2f + (float)(k % 10) / 20); SDL_SetWindowRelativeMouseMode(w, true);
+    SDL_Event e; for (Uint64 end = SDL_GetTicks() + 100; SDL_GetTicks() < end;) if (SDL_WaitEventTimeout(&e, 10)) {
+      if (e.type == SDL_EVENT_MOUSE_MOTION) { sx += e.motion.xrel; sy += e.motion.yrel; moves++; }
+      downs += e.type == SDL_EVENT_MOUSE_BUTTON_DOWN; ups += e.type == SDL_EVENT_MOUSE_BUTTON_UP;
+      if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode == SDL_SCANCODE_W) w_down = e.key.down;
+    }
+    int now = moves + downs + ups + w_down * 100000;
+    if (now != was) { printf("turned %.0f,%.0f clicks %d/%d W %s\n", sx, sy, downs, ups, w_down ? "held" : "up"); fflush(stdout); was = now; }
+  }
+}
+int main(int argc, char **argv) {
+  if (argc > 1) return game();
   if (bv_host_open() < 0) return fail("open");
   SDL_SetHint(SDL_HINT_APP_ID, "bv-test");
   SDL_Window *w = NULL; if (!SDL_Init(SDL_INIT_VIDEO) || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2) || !(w = SDL_CreateWindow("bv-test", 800, 600, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_OPENGL))) { printf("window: %s\n", SDL_GetError()); return 1; }

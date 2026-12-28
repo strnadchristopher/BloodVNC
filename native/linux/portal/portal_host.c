@@ -487,6 +487,7 @@ int32_t bv_portal_host_stream_stop(uint64_t id) {
   release(s);
   return 0;
 }
+int32_t bv_portal_host_features(uint64_t id) { stream *s = hold(id); if (!s) return 0; release(s); return allowed == 3 ? BV_FEATURE_RELATIVE : 0; }
 int32_t bv_portal_host_presence(const uint8_t *who, size_t n) { return 0; } /* the desktop shows its own sign */
 
 int32_t bv_portal_host_cursor(uint64_t id, uint32_t ms, uint64_t known, bv_cursor *info, uint8_t *buf, size_t cap) {

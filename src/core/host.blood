@@ -4,6 +4,8 @@ namespace bloodvnc.core
 const PAIR_LIFE_NS: u64 = 120_000_000_000
 /// A viewer pings twice a second.
 const SILENCE_NS: u64 = 6_000_000_000
+/// A captured game must not keep walking when the viewer goes quiet, so held keys go up sooner.
+const CAPTURED_SILENCE_NS: u64 = 2_000_000_000
 
 /// State every connection shares.
 pub struct Gate { failures: std.sync.Mutex<FailureLog>, viewing: std.sync.Atomic<u64>, holder: std.sync.Mutex<Vec<u8>>, evict: std.sync.Atomic<u64>, next: std.sync.Atomic<u64> }
@@ -37,6 +39,8 @@ priv struct Live {
     out: std.sync.Mutex<PacketSender>
     recent: std.sync.Mutex<Vec<Kept>>
     pace: std.sync.Mutex<Pace>
+    /// Whether the viewer holds its mouse captured. The lock also keeps input calls one at a time.
+    captured: std.sync.Mutex<bool>
 }
 
 /// A sent picture, kept in case pieces of it are asked for again.
@@ -48,7 +52,8 @@ const UDP_STALL_NS: u64 = 1_500_000_000
 const TCP_SPELL_NS: u64 = 30_000_000_000
 
 priv fn live_drop(move l: Live) {
-    let Live { tx, wanted, peer, out, recent, pace, .. } = move l
+    let Live { tx, wanted, peer, out, recent, pace, captured, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move captured)
     let _ = std.sync.Mutex.into_inner(move pace)
     let _ = std.sync.Mutex.into_inner(move out)
     let _ = std.sync.Mutex.into_inner(move recent)
@@ -231,7 +236,7 @@ priv fn watch(g: Gate, dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cf
         alive: std.sync.Atomic.new(true), stream: std.sync.Atomic.new<u64>(0), epoch: std.sync.Atomic.new<u64>(0), sent: std.sync.Atomic.new<u64>(0),
         sent_at: std.sync.Atomic.new<u64>(0), recovered_at: std.sync.Atomic.new<u64>(0), heard_at: std.sync.Atomic.new<u64>(now_ns()),
         acked: std.sync.Atomic.new<u64>(0), acked_at: std.sync.Atomic.new<u64>(now_ns()), tcp_until: std.sync.Atomic.new<u64>(0),
-        out: std.sync.Mutex.new(packet_sender(session, move udp_send)), recent: std.sync.Mutex.new<Vec<Kept>>([]), pace: std.sync.Mutex.new(pace()),
+        out: std.sync.Mutex.new(packet_sender(session, move udp_send)), recent: std.sync.Mutex.new<Vec<Kept>>([]), pace: std.sync.Mutex.new(pace()), captured: std.sync.Mutex.new(false),
     }
     defer live_drop(move l)
     let who = "Someone"
@@ -264,10 +269,9 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
         l.heard_at.store(now, .Relaxed)
         let stream = l.stream.load(.Acquire)
         match m.kind {
-            MSG_INPUT => {
-                let events = get_inputs(m.body)
-                if stream != 0 && events.len() > 0 { let _ = Native.host_input(stream, events) }
-            }
+            MSG_INPUT => inject(l, stream, get_inputs(m.body)),
+            MSG_INPUT_FLAGS => inject(l, stream, get_inputs_flags(m.body)),
+            MSG_CAPTURED => if m.body.len() > 0 { l.captured.with { mut c => c = m.body[0] == 1 } }
             MSG_START => {
                 let .Some(cfg) = get_config(m.body) else { fail .Protocol }
                 l.wanted.with { mut w => w.clear(); w.push(cfg) }
@@ -314,6 +318,19 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
     }
 }
 
+/// Passes input on. Relative movement goes only to a screen that takes it.
+priv fn inject(l: Live, stream: u64, move events: Vec<Input>) needs { Native } {
+    if stream == 0 { return }
+    if features_of(stream) & FEATURE_RELATIVE == 0 { events.retain { e => e.kind != 7 } }
+    // The stream may have stopped meanwhile. After its last release, nothing may be pressed on it again.
+    if events.len() > 0 { l.captured.with { mut _c => { if l.stream.load(.Acquire) == stream { let _ = Native.host_input(stream, events) } } } }
+}
+
+priv fn features_of(stream: u64) -> u32 needs { Native } {
+    let n = Native.host_features(stream)
+    if n > 0 { n.to_u32() } else { 0 }
+}
+
 priv fn on_udp(l: Live) -> bool { l.peer.with { mut p => p.len() > 0 } }
 
 /// Notices when UDP has stopped getting through and moves video to TCP for a while.
@@ -353,7 +370,10 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
     let handle = [0u64]
     defer {
         l.stream.store(0, .Release)
-        if handle[0] != 0 { let _ = Native.stream_stop(handle[0]) }
+        if handle[0] != 0 {
+            l.captured.with { mut _c => { let _ = Native.host_input(handle[0], [Input { kind: 6 }]) } }
+            let _ = Native.stream_stop(handle[0])
+        }
     }
     let size: u64 = 2 * 1024 * 1024
     let buf = zeros(size)
@@ -487,6 +507,10 @@ priv fn host_cursor(g: Gate, session: u64, l: Live, fd: std.os.Fd) needs { std.s
         if g.evict.load(.Acquire) == session { say(l, fd, MSG_BYE, b"")?; fail .Closed }
         let stream = l.stream.load(.Acquire)
         if stream == 0 { pause(20_000)?; continue }
+        if since(now, l.heard_at.load(.Relaxed)) > CAPTURED_SILENCE_NS {
+            // Once per silence: the viewer frees its mouse too, and says so if it comes back captured.
+            l.captured.with { mut c => if c && l.stream.load(.Acquire) == stream { c = false; let _ = Native.host_input(stream, [Input { kind: 6 }]) } }
+        }
         let info = Cursor {}
         let n = Native.host_cursor(stream, 250, serial, mut info, mut buf.items.slice_mut(0, size))
         if n < 0 { pause(250_000)?; continue }
@@ -513,7 +537,22 @@ priv fn host_clipboard(l: Live, fd: std.os.Fd) needs { std.sys.Net, std.tasks.Ta
 
 priv fn host_sessions(l: Live, fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     defer l.alive.store(false, .Release)
+    let told_epoch: u64 = 0
+    let told: u32 = 0
     while l.alive.load(.Acquire) {
+        // Every new stream says what it can do, and says it again when that changes, as on a lock screen.
+        let epoch = l.epoch.load(.Acquire)
+        let stream = l.stream.load(.Acquire)
+        if stream != 0 {
+            let can = features_of(stream)
+            if epoch != told_epoch || can != told {
+                let b = std.bytes.Bytes.new()
+                b.push_u32_le(can)
+                say(l, fd, MSG_FEATURES, b)?
+                told_epoch = epoch
+                told = can
+            }
+        }
         let n = Native.sessions_wait(250)
         if n < 0 { pause(500_000)?; continue }
         if n > 0 { say(l, fd, MSG_SESSIONS, session_list())? }

@@ -6,7 +6,8 @@
 #include <string.h>
 #include <time.h>
 #define FRAME_BYTES 24000
-static _Atomic uint64_t made, shown, bad, keys;
+static _Atomic uint64_t made, shown, bad, keys, rel_x, no_pos, releases;
+static _Atomic int captured;
 static _Atomic int started;
 static _Atomic uint32_t limit;
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
@@ -48,7 +49,17 @@ int32_t bv_host_cursor(uint64_t s, uint32_t ms, uint64_t known, bv_cursor *c, ui
   if (known == 5) return 1;
   memset(b, 255, 16); return 16;
 }
-int32_t bv_host_input(uint64_t s, const bv_input *e, size_t n) { for (size_t i = 0; i < n; i++) if (e[i].type == BV_IN_KEY && e[i].code == 4) keys++; return 0; }
+int32_t bv_host_input(uint64_t s, const bv_input *e, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    if (e[i].type == BV_IN_KEY && e[i].code == 4) keys++;
+    if (e[i].type == BV_IN_REL_MOVE) rel_x += (uint64_t)(e[i].x >> 16);
+    if (e[i].type == BV_IN_BUTTON && e[i].flags & BV_IN_NO_POS) no_pos++;
+    if (e[i].type == BV_IN_RELEASE_ALL) fprintf(stderr, "stub host: release %llu rel %llu nopos %llu\n", (unsigned long long)++releases, (unsigned long long)rel_x, (unsigned long long)no_pos);
+  }
+  return 0;
+}
+/* BV_STUB_RELATIVE=0 plays a screen that can't, such as a login screen. */
+int32_t bv_host_features(uint64_t s) { return knob("BV_STUB_RELATIVE", 1) ? BV_FEATURE_RELATIVE : 0; }
 int32_t bv_host_presence(const uint8_t *w, size_t n) { return 0; }
 int32_t bv_clipboard_next(uint32_t ms, uint8_t *b, size_t cap) { nap(ms); return 0; }
 int32_t bv_clipboard_set(const uint8_t *t, size_t n) { return 0; }
@@ -56,7 +67,8 @@ int32_t bv_view_codecs(void) { return BV_CODEC_H264; }
 int32_t bv_view_open(const bv_view_config *c, const uint8_t *t, size_t n, uint64_t *v) { *v = 9; return 0; }
 int32_t bv_view_submit(uint64_t v, const bv_frame *f, const uint8_t *d, size_t n) {
   nap(knob("BV_STUB_DECODE_MS", 0));
-  if ((n != FRAME_BYTES && !getenv("BV_STUB_BYTES")) || d[0] != (f->id & 255) || d[n - 1] != (f->id & 255)) bad++;
+  /* Size alone says nothing: a rate limit makes pictures smaller. Both ends carry the id. */
+  if (d[0] != (f->id & 255) || d[n - 1] != (f->id & 255)) bad++;
   shown = f->id; return 0;
 }
 /* Sends one key per poll, and closes after BV_STUB_FRAMES frames. */
@@ -64,9 +76,23 @@ int32_t bv_view_poll(uint64_t v, uint32_t ms, bv_event *e, size_t max) {
   const char *want = getenv("BV_STUB_FRAMES");
   nap(ms < 10 ? ms : 10); memset(e, 0, sizeof *e);
   if (shown >= (want ? strtoull(want, 0, 10) : 60)) { e->type = BV_EV_CLOSE; return 1; }
+  /* BV_STUB_CAPTURE=N: ask for capture until it starts, then send N moves of one count and N clicks, then only keys. */
+  uint32_t moves = knob("BV_STUB_CAPTURE", 0);
+  static uint32_t sent; static int told;
+  if (moves && max >= 4) {
+    if (captured != told) { told = captured; fprintf(stderr, "stub view: capture %d\n", told); e->type = BV_EV_CAPTURE; e->a = told; e->b = told ? 0 : 4; return 1; }
+    if (!captured && !sent) { e->type = BV_EV_HOTKEY; e->a = 4; return 1; }
+    if (captured && sent < moves) {
+      sent++; memset(e, 0, 4 * sizeof *e);
+      for (int i = 0; i < 4; i++) e[i].type = BV_EV_INPUT;
+      e[0].input.type = e[1].input.type = BV_IN_REL_MOVE; e[0].input.x = 3 << 16; e[1].input.x = -(2 << 16);
+      e[2].input.type = e[3].input.type = BV_IN_BUTTON; e[2].input.code = e[3].input.code = 1; e[2].input.value = 1; e[2].input.flags = BV_IN_NO_POS;
+      return 4;
+    }
+  }
   e->type = BV_EV_INPUT; e->input.type = BV_IN_KEY; e->input.code = 4; e->input.value = 1; return 1;
 }
-int32_t bv_view_set(uint64_t v, uint32_t f) { return 0; }
+int32_t bv_view_set(uint64_t v, uint32_t f) { captured = (f & BV_VIEW_CAPTURE) != 0; return 0; }
 int32_t bv_view_title(uint64_t v, const uint8_t *t, size_t n) { return 0; }
 int32_t bv_view_cursor(uint64_t v, const bv_cursor *c, const uint8_t *b, size_t n) { return 0; }
 int32_t bv_view_overlay(uint64_t v, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *b, size_t n) { return 0; }

@@ -10,8 +10,13 @@ static void __cdecl widen(void) {
 #pragma section(".CRT$XCB", read)
 __declspec(allocate(".CRT$XCB")) void(__cdecl *const bv_widen)(void) = widen;
 #pragma comment(linker, "/include:bv_widen")
+/* Used only when the platform library has no bv_host_features of its own. */
+int32_t bv_no_features(uint64_t stream) { (void)stream; return 0; }
+#pragma comment(linker, "/alternatename:bv_host_features=bv_no_features")
 #else
 __attribute__((constructor)) static void widen(void) { setenv("BLOOD_THREADS", "48", 0); }
+/* Used only when the platform library has no bv_host_features of its own. */
+__attribute__((weak, visibility("default"))) int32_t bv_host_features(uint64_t stream) { (void)stream; return 0; }
 #endif
 /* Referenced from Blood, so the linker keeps this file. */
 int32_t bv_runtime(void) { return 1; }

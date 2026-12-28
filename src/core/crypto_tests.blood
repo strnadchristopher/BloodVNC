@@ -1,0 +1,161 @@
+namespace bloodvnc.core
+
+/// Published vector for Noise_XX_25519_ChaChaPoly_SHA256, from the cacophony set.
+test "noise matches the published vector byte for byte" {
+    let p0: [u8] = b"\x4c\x75\x64\x77\x69\x67\x20\x76\x6f\x6e\x20\x4d\x69\x73\x65\x73"
+    let c0: [u8] = b"\xca\x35\xde\xf5\xae\x56\xce\xc3\x3d\xc2\x03\x67\x31\xab\x14\x89\x6b\xc4\xc7\x5d\xbb\x07\xa6\x1f\x87\x9f\x8e\x3a\xfa\x4c\x79\x44\x4c\x75\x64\x77\x69\x67\x20\x76\x6f\x6e\x20\x4d\x69\x73\x65\x73"
+    let p1: [u8] = b"\x4d\x75\x72\x72\x61\x79\x20\x52\x6f\x74\x68\x62\x61\x72\x64"
+    let c1: [u8] = b"\x95\xeb\xc6\x0d\x2b\x1f\xa6\x72\xc1\xf4\x6a\x8a\xa2\x65\xef\x51\xbf\xe3\x8e\x7c\xcb\x39\xec\x5b\xe3\x40\x69\xf1\x44\x80\x88\x43\x81\xcb\xad\x1f\x27\x6e\x03\x8c\x48\x37\x8f\xfc\xe2\xb6\x52\x85\xe0\x8d\x6b\x68\xaa\xa3\x62\x9a\x5a\x86\x39\x39\x24\x90\xe5\xb9\xbd\x52\x69\xc2\xf1\xe4\xf4\x88\xed\x88\x31\x16\x1f\x19\xb7\x81\x55\x28\xf8\x98\x2f\xfe\x09\xbe\x9b\x5c\x41\x2f\x8a\x0d\xb5\x0f\x88\x14\xc7\x19\x4e\x83\xf2\x3d\xbd\x8d\x16\x2c\x93\x26\xad"
+    let p2: [u8] = b"\x46\x2e\x20\x41\x2e\x20\x48\x61\x79\x65\x6b"
+    let c2: [u8] = b"\xc7\x19\x5f\xfa\xca\xc1\x30\x7f\xf9\x90\x46\xf2\x19\x75\x0f\xc4\x76\x93\xe2\x3c\x3c\xb0\x8b\x89\xc2\xaf\x80\x8b\x44\x48\x50\xa8\x0a\xe4\x75\xb9\xdf\x0f\x16\x9a\xe8\x0a\x89\xbe\x08\x65\xb5\x7f\x58\xc9\xfe\xa0\xd4\xec\x82\xa2\x86\x42\x74\x02\xf1\x13\xe4\xb6\xae\x76\x9a\x1d\x95\x94\x1d\x49\xb2\x50\x30"
+    let p3: [u8] = b"\x43\x61\x72\x6c\x20\x4d\x65\x6e\x67\x65\x72"
+    let c3: [u8] = b"\x96\x76\x3e\xd7\x73\xf8\xe4\x7b\xb3\x71\x2f\x0e\x29\xb3\x06\x0f\xfc\x95\x6f\xfc\x14\x6c\xee\x53\xd5\xe1\xdf"
+    let p4: [u8] = b"\x4a\x65\x61\x6e\x2d\x42\x61\x70\x74\x69\x73\x74\x65\x20\x53\x61\x79"
+    let c4: [u8] = b"\x3e\x40\xf1\x5f\x6f\x3a\x46\xae\x44\x6b\x25\x3b\xf8\xb1\xd9\xff\xb6\xed\x9b\x17\x4d\x27\x23\x28\xff\x91\xa7\xe2\xe5\xc7\x9c\x07\xf5"
+    provide { Sodium } {
+        crypto_start()?
+        let a = noise_with_ephemeral(true, b"\x4a\x6f\x68\x6e\x20\x47\x61\x6c\x74", b"\xe6\x1e\xf9\x91\x9c\xde\x45\xdd\x5f\x82\x16\x64\x04\xbd\x08\xe3\x8b\xce\xb5\xdf\xdf\xde\xd0\xa3\x4c\x8d\xf7\xed\x54\x22\x14\xd1", std.slice.to_vec(b"\x89\x3e\x28\xb9\xdc\x6c\xa8\xd6\x11\xab\x66\x47\x54\xb8\xce\xb7\xba\xc5\x11\x73\x49\xa4\x43\x9a\x6b\x05\x69\xda\x97\x7c\x46\x4a"))
+        let z = noise_with_ephemeral(false, b"\x4a\x6f\x68\x6e\x20\x47\x61\x6c\x74", b"\x4a\x3a\xcb\xfd\xb1\x63\xde\xc6\x51\xdf\xa3\x19\x4d\xec\xe6\x76\xd4\x37\x02\x9c\x62\xa4\x08\xb4\xc5\xea\x91\x14\x24\x6e\x48\x93", std.slice.to_vec(b"\xbb\xdb\x4c\xdb\xd3\x09\xf1\xa1\xf2\xe1\x45\x69\x67\xfe\x28\x8c\xad\xd6\xf7\x12\xd6\x5d\xc7\xb7\x79\x3d\x5e\x63\xda\x6b\x37\x5b"))
+        let w0 = noise_write(mut a, p0)?
+        assert same_bytes(w0, c0)
+        assert same_bytes(noise_read(mut z, w0)?, p0)
+        let w1 = noise_write(mut z, p1)?
+        assert same_bytes(w1, c1)
+        assert same_bytes(noise_read(mut a, w1)?, p1)
+        let w2 = noise_write(mut a, p2)?
+        assert same_bytes(w2, c2)
+        assert same_bytes(noise_read(mut z, w2)?, p2)
+        let ka = noise_finish(move a)?
+        let kz = noise_finish(move z)?
+        assert same_bytes(ka.binding, b"\xc8\xe5\xf6\x4e\x84\x61\x93\xbe\x2a\x83\x41\x04\xc2\xa0\x09\x86\x8d\x6c\x9f\x3b\xd3\xc1\x86\x29\x98\x88\xb4\x88\xb2\xf1\xf5\x8e")
+        assert same_bytes(kz.binding, ka.binding)
+        assert same_bytes(seal(kz.send, 0, b"", p3), c3)
+        assert same_bytes(seal(ka.send, 0, b"", p4), c4)
+        assert same_bytes(open(ka.recv, 0, b"", c3)?, p3)
+        assert same_bytes(open(kz.recv, 0, b"", c4)?, p4)
+        assert same_bytes(ka.udp_send, kz.udp_recv)
+        assert same_bytes(ka.udp_recv, kz.udp_send)
+        assert !same_bytes(ka.udp_send, ka.udp_recv)
+        assert !same_bytes(ka.udp_send, ka.send)
+    }
+}
+
+priv fn refused<T>(r: Result<T, BadCrypto>) -> bool { r is .Err(_) }
+
+test "a changed handshake message, key or prologue is refused" {
+    provide { Sodium } {
+        crypto_start()?
+        let sa = random_bytes(32)
+        let sz = random_bytes(32)
+        let a = noise_new(true, b"one", sa)
+        let z = noise_new(false, b"one", sz)
+        let _ = noise_read(mut z, noise_write(mut a, b"")?)?
+        let reply = noise_write(mut z, b"")?
+        reply[40] = reply[40] ^ 1
+        assert refused(try noise_read(mut a, reply))
+
+        let c = noise_new(true, b"two", sa)
+        let y = noise_new(false, b"one", sz)
+        let _ = noise_read(mut y, noise_write(mut c, b"")?)?
+        assert refused(try noise_read(mut c, noise_write(mut y, b"")?))
+        assert refused(try agree(sa, zeros(32)))
+    }
+}
+
+test "messages out of turn or cut short are refused" {
+    provide { Sodium } {
+        crypto_start()?
+        let a = noise_new(true, b"", random_bytes(32))
+        let z = noise_new(false, b"", random_bytes(32))
+        assert refused(try noise_write(mut z, b""))
+        assert refused(try noise_read(mut a, b"x"))
+        assert refused(try noise_read(mut z, zeros(31)))
+    }
+}
+
+priv fn pair_with(host_code: str, client_code: str, host_binding: [u8], client_binding: [u8]) -> bool needs { Sodium } fails { BadCrypto } {
+    let h = pairing_start(host_code, host_binding)?
+    let c = pairing_start(client_code, client_binding)?
+    let ht = pairing_tags(h, c.share, false)?
+    let ct = pairing_tags(c, h.share, true)?
+    let agree_client = same_bytes(ht.client, ct.client)
+    assert agree_client == same_bytes(ht.host, ct.host)
+    agree_client
+}
+
+test "pairing needs the right code and the same session" {
+    provide { Sodium } {
+        crypto_start()?
+        let one = random_bytes(32)
+        let two = random_bytes(32)
+        assert pair_with("12345678", "12345678", one, one)?
+        assert !pair_with("12345678", "12345679", one, one)?
+        assert !pair_with("12345678", "12345678", one, two)?
+        let p = pairing_start("12345678", one)?
+        assert refused(try pairing_tags(p, zeros(32), false))
+        let t = pairing_tags(p, p.share, true)?
+        assert !same_bytes(t.client, t.host)
+    }
+}
+
+test "pairing codes are eight digits and vary" {
+    provide { Sodium } {
+        crypto_start()?
+        let seen: Set<str> = Set.new<str>()
+        for _i in 0..50 {
+            let c = pairing_code()
+            assert c.len() == 8
+            for d in c.chars() { assert d >= 48 && d <= 57 }
+            let _ = seen.insert(c)
+        }
+        assert seen.len() > 45
+    }
+}
+
+test "packets: replay, tampering, wrong key and wrong session are refused" {
+    provide { Sodium } {
+        crypto_start()?
+        let key = random_bytes(32)
+        let tx = packet_sender(7, key.clone())
+        let rx = packet_receiver(7, key.clone())
+        let one = packet_seal(mut tx, b"one")
+        let two = packet_seal(mut tx, b"two")
+        assert packet_session(one) == .Some(7u32)
+        assert same_bytes(packet_open(mut rx, two)?, b"two")
+        assert same_bytes(packet_open(mut rx, one)?, b"one")
+        assert refused(try packet_open(mut rx, one))
+        assert refused(try packet_open(mut rx, two))
+        let bad = packet_seal(mut tx, b"three")
+        let good = bad.clone()
+        bad[13] = bad[13] ^ 1
+        assert refused(try packet_open(mut rx, bad))
+        // A forged packet must not use up the real one's counter.
+        assert same_bytes(packet_open(mut rx, good)?, b"three")
+        let four = packet_seal(mut tx, b"")
+        let stranger = packet_receiver(7, random_bytes(32))
+        assert refused(try packet_open(mut stranger, four))
+        let other = packet_receiver(8, key.clone())
+        assert refused(try packet_open(mut other, four))
+        assert packet_open(mut rx, four)?.len() == 0
+        assert refused(try packet_open(mut rx, b"short"))
+    }
+}
+
+test "the replay window agrees with a simple model across jumps" {
+    let w = replay_window()
+    let seen: Set<u64> = Set.new<u64>()
+    let top: u64 = 0
+    let x: u64 = 12345
+    for i in 0..20000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let jump: u64 = if i % 500 == 0 { 5000 } else { x / 65536 % 40 }
+        let n = if x / 256 % 3 == 0 { top + jump } else { top - std.num.min(top, x / 65536 % 2300) }
+        let fresh = !seen.contains(n) && (n >= top || top - n <= 2048)
+        assert replay_fresh(w, n) == fresh
+        if fresh {
+            replay_mark(mut w, n)
+            let _ = seen.insert(n)
+            if n >= top { top = n + 1 }
+        }
+    }
+}

@@ -1,0 +1,62 @@
+/// One-time pairing with a short code (CPace construction over ristretto255).
+///
+/// client -> host: A.  host -> client: B.  client -> host: tag.  host -> client: tag.
+/// The host must retire the code before it sends B, so each code allows one guess.
+namespace bloodvnc.core
+
+pub struct Pairing {
+    priv binding: Vec<u8>
+    priv scalar: Vec<u8>
+    priv base: Vec<u8>
+    share: Vec<u8>
+}
+
+pub struct PairTags { client: Vec<u8>, host: Vec<u8> }
+
+priv fn push_part(mut b: std.bytes.Bytes, part: [u8]) {
+    b.push_u32_le(part.len().to_u32())
+    b.push_bytes(part)
+}
+
+pub fn pairing_start(code: str, binding: [u8]) -> Pairing needs { Sodium } fails { BadCrypto } {
+    let seed = std.bytes.Bytes.new()
+    push_part(mut seed, b"BloodVNC pairing 1 generator")
+    push_part(mut seed, code)
+    push_part(mut seed, binding)
+    let base = zeros(32)
+    if Sodium.ristretto_from_hash(mut base.items.slice_mut(0, 32), sha512(seed)) != 0 { fail BadCrypto { step: 20 } }
+    let scalar = zeros(32)
+    Sodium.ristretto_random_scalar(mut scalar.items.slice_mut(0, 32))
+    let share = zeros(32)
+    if Sodium.ristretto_mul(mut share.items.slice_mut(0, 32), scalar, base) != 0 { fail BadCrypto { step: 21 } }
+    Pairing { binding: std.slice.to_vec(binding), scalar, base, share }
+}
+
+/// Both tags, from this side's state and the peer's share. Send your own, compare the other with
+/// [[same_bytes]].
+pub fn pairing_tags(p: Pairing, peer_share: [u8], is_client: bool) -> PairTags needs { Sodium } fails { BadCrypto } {
+    if peer_share.len() != 32 { fail BadCrypto { step: 22 } }
+    let secret = zeros(32)
+    // Fails for an invalid encoding and for the identity.
+    if Sodium.ristretto_mul(mut secret.items.slice_mut(0, 32), p.scalar, peer_share) != 0 { fail BadCrypto { step: 23 } }
+    let mix = std.bytes.Bytes.new()
+    push_part(mut mix, b"BloodVNC pairing 1 key")
+    push_part(mut mix, p.binding)
+    push_part(mut mix, secret)
+    if is_client { push_part(mut mix, p.share); push_part(mut mix, peer_share) }
+    else { push_part(mut mix, peer_share); push_part(mut mix, p.share) }
+    let key = sha256(mix)
+    wipe(mut secret)
+    PairTags { client: hmac(key, b"client"), host: hmac(key, b"host") }
+}
+
+/// Eight digits, uniformly random.
+pub fn pairing_code() -> str needs { Sodium } {
+    let out = ""
+    while out.len() < 8 {
+        let b = random_bytes(1)[0]
+        // 250 is the largest multiple of ten in a byte; larger values would favour low digits.
+        if b < 250 { std.text.push_u64(mut out, (b % 10).to_u64()) }
+    }
+    out
+}

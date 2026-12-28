@@ -1,0 +1,74 @@
+/// Encrypted datagrams: session id (4), counter (8), ciphertext, tag (16).
+namespace bloodvnc.core
+
+pub const PACKET_OVERHEAD: u64 = 28
+/// Payload that fits a 1280-byte IPv6 minimum MTU, which is also Tailscale's.
+pub const PACKET_PAYLOAD: u64 = 1200 - PACKET_OVERHEAD
+const REPLAY_WORDS: u64 = 32
+const REPLAY_SPAN: u64 = REPLAY_WORDS * 64
+
+pub struct PacketSender { priv session: u32, priv key: Vec<u8>, priv next: u64 }
+pub struct PacketReceiver { priv session: u32, priv key: Vec<u8>, priv window: ReplayWindow }
+
+/// Remembers the last 2048 counters.
+pub struct ReplayWindow { priv next: u64, priv seen: Vec<u64> }
+
+pub fn replay_window() -> ReplayWindow { ReplayWindow { next: 0, seen: Vec.filled<u64>(REPLAY_WORDS, 0) } }
+
+pub fn replay_fresh(w: ReplayWindow, n: u64) -> bool {
+    if n == std.u64.MAX { return false }
+    if n >= w.next { return true }
+    if w.next - n > REPLAY_SPAN { return false }
+    let slot = n % REPLAY_SPAN
+    (w.seen[slot / 64] >> (slot % 64)) & 1 == 0
+}
+
+/// Call only for a packet that is fresh and authentic.
+pub fn replay_mark(mut w: ReplayWindow, n: u64) {
+    if n >= w.next {
+        if n - w.next >= REPLAY_SPAN {
+            for i in 0..REPLAY_WORDS { w.seen[i] = 0 }
+        } else {
+            for i in w.next..n {
+                let gap = i % REPLAY_SPAN
+                w.seen[gap / 64] = w.seen[gap / 64] & ~(1u64 << (gap % 64))
+            }
+        }
+        w.next = n + 1
+    }
+    let slot = n % REPLAY_SPAN
+    w.seen[slot / 64] = w.seen[slot / 64] | (1u64 << (slot % 64))
+}
+
+pub fn packet_sender(session: u32, move key: Vec<u8>) -> PacketSender { PacketSender { session, key, next: 0 } }
+pub fn packet_receiver(session: u32, move key: Vec<u8>) -> PacketReceiver {
+    PacketReceiver { session, key, window: replay_window() }
+}
+
+pub fn packet_seal(mut s: PacketSender, payload: [u8]) -> Vec<u8> needs { Sodium } {
+    let out = std.bytes.Bytes.with_capacity(payload.len() + PACKET_OVERHEAD)
+    out.push_u32_le(s.session)
+    out.push_u64_le(s.next)
+    let body = seal(s.key, s.next, out, payload)
+    s.next += 1
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+/// The session a datagram claims to be for. Unauthenticated: use it only to find the receiver.
+pub fn packet_session(data: [u8]) -> Option<u32> {
+    if data.len() < PACKET_OVERHEAD { return .None }
+    let r = std.bytes.Reader.new(data)
+    r.u32_le()
+}
+
+pub fn packet_open(mut r: PacketReceiver, data: [u8]) -> Vec<u8> needs { Sodium } fails { BadCrypto } {
+    if data.len() < PACKET_OVERHEAD { fail BadCrypto { step: 30 } }
+    let head = std.bytes.Reader.new(data)
+    let session = head.u32_le() ?? 0
+    let n = head.u64_le() ?? std.u64.MAX
+    if session != r.session || !replay_fresh(r.window, n) { fail BadCrypto { step: 31 } }
+    let out = open(r.key, n, data[0..12], data[12..])?
+    replay_mark(mut r.window, n)
+    out
+}

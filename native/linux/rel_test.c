@@ -45,7 +45,7 @@ int main(void) {
   zero(); look(-1, 1, 200); CHECK(fabs(sx + 200) < 2 && fabs(sy - 200) < 2, "200 single steps back: got %.1f,%.1f", sx, sy);
   zero(); look(0.25, 0, 200); CHECK(fabs(sx - 50) < 2, "200 quarter steps add up to 50: got %.1f", sx);
   zero(); look(400, 0, 1); CHECK(fabs(sx - 400) < 2, "one fast flick of 400: got %.1f", sx);
-  bv_input b = { .type = BV_IN_BUTTON, .code = 1, .value = 1, .x = -1, .y = -1 };
+  bv_input b = { .type = BV_IN_BUTTON, .code = 1, .value = 1, .flags = BV_IN_NO_POS };
   zero(); bv_host_input(s, &b, 1); drain(100); b.value = 0; bv_host_input(s, &b, 1); drain(200);
   CHECK(downs == 1 && ups == 1 && !sx && !sy, "a click doesn't turn the view: %d down, %d up, moved %.1f,%.1f", downs, ups, sx, sy);
   b.value = 1; bv_host_input(s, &b, 1); drain(100); zero(); bv_input all = { .type = BV_IN_RELEASE_ALL }; bv_host_input(s, &all, 1); drain(200);

@@ -6,10 +6,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 version=${VERSION:-0.0.1}; here=native/linux/pkg; blood=${BLOOD_HOME:-$HOME/.local/blood-0.0.25}
 if [ "${1:-}" != here ]; then
-    docker build -q -t bloodvnc-build "$here" >/dev/null
-    cache=${BV_CACHE:-$HOME/.cache/bloodvnc-release}; mkdir -p "$cache"
+    docker build -q -t bloodvnc-build22 "$here" >/dev/null
+    cache=${BV_CACHE:-$HOME/.cache/bloodvnc-release22}; mkdir -p "$cache"
     exec docker run --rm --user "$(id -u):$(id -g)" --cpus "${CPUS:-$(nproc)}" -e VERSION="$version" -e BV_DEPS=/work/deps -e JOBS="${CPUS:-$(nproc)}" \
-        -v "$cache:/work" -v "$blood:/work/.local/blood-0.0.25:ro" -v "$PWD:/src" -w /src bloodvnc-build "$here/package.sh" here
+        -v "$cache:/work" -v "$blood:/work/.local/blood-0.0.25:ro" -v "$PWD:/src" -w /src bloodvnc-build22 "$here/package.sh" here
 fi
 deps=${BV_DEPS:-build/deps/linux}
 [ -f "$deps/lib/libavcodec.a" ] || native/linux/codec/build-deps.sh "$deps" "${JOBS:-$(nproc)}"

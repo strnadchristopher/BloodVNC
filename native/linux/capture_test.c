@@ -26,9 +26,9 @@ static void drain(int ms) {
     const bv_input *q = &e[i].input;
     if (q->type == BV_IN_MOVE) abs_moves++;
     else if (q->type == BV_IN_REL_MOVE) { rel_moves++; sx += q->x / 65536.0; sy += q->y / 65536.0; }
-    else if (q->type == BV_IN_BUTTON) { if (q->x == -1 && q->y == -1) free_buttons++; else pos_buttons++; }
+    else if (q->type == BV_IN_BUTTON) { if (q->flags & BV_IN_NO_POS) free_buttons++; else pos_buttons++; }
     else if (q->type == BV_IN_RELEASE_ALL) released++;
-    else if (q->type == BV_IN_KEY && q->code == 16) letter++;
+    else if (q->type == BV_IN_KEY && q->code == 29) letter++;
     else if (q->type == BV_IN_KEY && !q->value) up++;
   }
 }
@@ -47,23 +47,27 @@ int main(int argc, char **argv) {
   if (bv_host_open() < 0) return fail("open the person's side");
   bv_view_config cfg = { .width = 1000, .height = 700, .codec = BV_CODEC_H264, .flags = BV_VIEW_GRAB_KEYS };
   if (bv_view_open(&cfg, (const uint8_t *)"capture", 7, &v) < 0) return fail("view");
-  drain(800); look(-9000, -9000, 1); look(500, 350, 1); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .x = -1, .y = -1 }); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .x = -1, .y = -1 });
+  drain(800); look(-9000, -9000, 1); look(500, 350, 1); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .flags = BV_IN_NO_POS }); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS });
   key(0xe1, 1); key(0xe1, 0); drain(300);
   if (argc > 1) { int r = grab(); printf("%s, now hanging\n", r < 0 ? "not captured" : "captured"); fflush(stdout); if (r < 0) return fail("capture"); sleep(20); puts("FAIL still running"); return 1; }
   zero(); look(5, 5, 10); CHECK(abs_moves > 0 && !rel_moves, "%s, not captured: moves are positions", SDL_GetCurrentVideoDriver());
-  float px, py; SDL_GetMouseState(&px, &py); int r = grab(); if (r < 0) fail("capture");
+  int ww, wh; SDL_GetWindowSize(SDL_GetWindows(NULL)[0], &ww, &wh); float px = ww / 2.f, py = wh / 2.f; int r = grab(); if (r < 0) fail("capture");
   CHECK(r == 0 && on == 1, "capture starts"); CHECK(!SDL_CursorVisible() || SDL_GetWindowRelativeMouseMode(SDL_GetWindows(NULL)[0]), "the local pointer is locked");
   zero(); look(40, -20, 100); CHECK(!abs_moves && fabs(sx - 4000) < 2 && fabs(sy + 2000) < 2, "looking around 4000,-2000, far past the window: got %.1f,%.1f, %d positions", sx, sy, abs_moves);
-  act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .x = -1, .y = -1 }); key(26, 1); drain(100);
+  act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .flags = BV_IN_NO_POS }); key(26, 1); drain(100);
   CHECK(free_buttons == 1 && !pos_buttons, "a click carries no position");
-  zero(); chord(16); CHECK(on == 0 && why == 1 && released >= 1, "Ctrl+Alt+Shift+M frees the mouse and lets go of held W and button"); CHECK(!letter, "the M never goes to the host"); CHECK(!hot, "one press doesn't start capture again");
-  act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .x = -1, .y = -1 }); key(26, 0);
-  drain(200); float x, y; SDL_GetMouseState(&x, &y); zero(); look(3, 3, 10); CHECK(abs_moves > 0 && !rel_moves, "after release, moves are positions again"); CHECK(fabsf(x - px) < 4 && fabsf(y - py) < 4, "the pointer is back where it was: %.0f,%.0f, was %.0f,%.0f", x, y, px, py);
-  zero(); chord(16); CHECK(hot == 4 && !letter, "the same shortcut asks to start capture");
+  zero(); chord(29); CHECK(on == 0 && why == 1 && released == 1 && !up, "Ctrl+Alt+Shift+Z frees the mouse and lets go of held W and button once, with no stray key releases (%d, %d)", released, up); CHECK(!letter, "the Z never goes to the host"); CHECK(!hot, "one press doesn't start capture again");
+  zero(); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS }); key(26, 0); CHECK(!up && !pos_buttons && !free_buttons, "letting go of them for real sends nothing more");
+  drain(200); float x, y; SDL_GetMouseState(&x, &y); zero(); look(3, 3, 10); CHECK(abs_moves > 0 && !rel_moves, "after release, moves are positions again"); CHECK(fabsf(x - px) < 4 && fabsf(y - py) < 4, "the pointer is in the middle: %.0f,%.0f, want %.0f,%.0f", x, y, px, py);
+  zero(); chord(29); CHECK(hot == 4 && !letter, "the same shortcut asks to start capture");
+  { static uint32_t red[24 * 24]; for (int i = 0; i < 24 * 24; i++) red[i] = 0xffff0000;
+    bv_cursor c = { .serial = 1, .x = 16384, .y = 16384, .visible = 1, .width = 24, .height = 24 }; bv_view_cursor(v, &c, (uint8_t *)red, sizeof red); grab();
+    c.x = 49152; bv_view_cursor(v, &c, NULL, 0); drain(100); look(9, 9, 5); chord(29); drain(200); SDL_GetMouseState(&x, &y);
+    CHECK(fabsf(x - ww * .75f) < 4 && fabsf(y - wh * .25f) < 4, "with the host's pointer showing, ours comes back on top of it: %.0f,%.0f in %dx%d", x, y, ww, wh); }
   grab(); zero(); chord(5); CHECK(on == 0 && hot == 1, "opening the bar frees the mouse"); 
   grab(); zero(); chord(9); CHECK(on == -1 && hot == 2, "full screen keeps the mouse captured");
   zero(); chord(20); CHECK(on == 0 && hot == 3, "disconnect frees the mouse");
-  grab(); zero(); bv_view_set(v, BV_VIEW_GRAB_KEYS); drain(100); CHECK(on == 0 && why == 0, "the app can end it");
+  grab(); zero(); bv_view_set(v, BV_VIEW_GRAB_KEYS); drain(100); CHECK(on == 0 && why == 4, "the app can end it");
   grab(); zero(); r = bv_view_set(v, BV_VIEW_GRAB_KEYS | BV_VIEW_CAPTURE | BV_VIEW_FULLSCREEN); drain(500); look(10, 0, 50); CHECK(r == 0 && on == -1 && fabs(sx - 500) < 2, "entering full screen while captured keeps looking: %.1f", sx);
   bv_view_set(v, BV_VIEW_GRAB_KEYS | BV_VIEW_CAPTURE); drain(500);
   zero(); pid_t kid = fork(); if (!kid) { execl("/proc/self/exe", argv[0], "other", NULL); _exit(1); } drain(1000);

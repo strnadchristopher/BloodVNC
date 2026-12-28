@@ -225,7 +225,7 @@ int32_t bv_wlr_host_input(uint64_t id, const bv_input *ev, size_t n) {
     case BV_IN_REL_MOVE: zwlr_virtual_pointer_v1_motion(vp, stamp(), e->x / 256, e->y / 256); break; /* 16.16 to 24.8 */
     case BV_IN_BUTTON:
       if (e->code < 1 || e->code > 5) { moved = 0; break; }
-      if (o && e->x >= 0) { point(o, e); zwlr_virtual_pointer_v1_frame(vp); }
+      if (o && !(e->flags & BV_IN_NO_POS)) { point(o, e); zwlr_virtual_pointer_v1_frame(vp); }
       button(e->code, e->value != 0); break;
     case BV_IN_SCROLL: scroll(WL_POINTER_AXIS_VERTICAL_SCROLL, e->y); scroll(WL_POINTER_AXIS_HORIZONTAL_SCROLL, e->x); break;
     case BV_IN_KEY: { /* apps repeat held keys themselves */

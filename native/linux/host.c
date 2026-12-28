@@ -7,7 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-BV_HOST_BACKEND(bv_hypr) BV_HOST_BACKEND(bv_wlr) BV_HOST_BACKEND(bv_portal) BV_HOST_BACKEND(bv_x11)
+BV_HOST_BACKEND(bv_hypr) BV_HOST_BACKEND(bv_wlr) BV_HOST_BACKEND(bv_portal) BV_HOST_BACKEND(bv_x11) BV_HOST_BACKEND(bv_login)
 
 typedef struct {
   const char *name;
@@ -34,7 +34,8 @@ static const backend all[] = {
 #else
   { "wayland" },
 #endif
-  B("x11", bv_x11) };
+  B("x11", bv_x11),
+  B("login", bv_login) }; /* only when the system service asks for it */
 static const backend *cur;
 
 /* A host started outside the session (service, ssh) has no display variables: find the user's own. */
@@ -62,10 +63,10 @@ static void find_session(void) {
 API int32_t bv_host_open(void) {
   if (cur) return 0;
   const char *want = getenv("BV_BACKEND"); /* tests pick one */
-  find_session();
-  int wl = getenv("WAYLAND_DISPLAY") != NULL, ok[4] = { getenv("HYPRLAND_INSTANCE_SIGNATURE") != NULL && wl, wl, wl, !wl && getenv("DISPLAY") };
+  if (!want || strcmp(want, "login")) find_session();
+  int wl = getenv("WAYLAND_DISPLAY") != NULL, ok[5] = { getenv("HYPRLAND_INSTANCE_SIGNATURE") != NULL && wl, wl, wl, !wl && getenv("DISPLAY"), 0 };
   int32_t r = bv_set_error(BV_E_UNSUPPORTED, "no graphical session found");
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 5; i++) {
     if (!all[i].open || (want ? strcmp(want, all[i].name) != 0 : !ok[i])) continue;
     if ((r = all[i].open()) >= 0) { cur = &all[i]; return r; }
   }

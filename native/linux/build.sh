@@ -9,25 +9,22 @@ cc=${CC:-clang}; obj=$root/build/native/linux; out=$root/build/native/libbvnativ
 rm -rf "$obj"; mkdir -p "$obj"
 flags=(-std=gnu11 -O2 -g -fPIC -fvisibility=hidden -Wall -Wextra -Werror=implicit-function-declaration -Wno-missing-field-initializers
   -Wno-unused-parameter -D_GNU_SOURCE -Inative/include -Inative/linux -Inative/linux/codec -I"$obj" -I"$deps/include"
-  $(pkg-config --cflags xcb xkbcommon libdrm wayland-client))
+  $(pkg-config --cflags xcb xkbcommon libdrm wayland-client libsystemd libpipewire-0.3))
 
 grep -qs bv_hypr_host_open native/linux-hyprland/*.c native/linux-hyprland/src/*.c && flags+=(-DBV_HAVE_HYPR)
 grep -qs bv_portal_host_open native/linux/portal/*.c && flags+=(-DBV_HAVE_PORTAL)
 
-# Wayland protocol code
-# wayland.xml too: its interface tables are data, which run-time stubs can't forward
-wp=()
-for p in staging/ext-image-copy-capture/ext-image-copy-capture-v1 staging/ext-image-capture-source/ext-image-capture-source-v1 \
-  staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1 stable/linux-dmabuf/linux-dmabuf-v1 stable/xdg-shell/xdg-shell \
-  unstable/xdg-output/xdg-output-unstable-v1; do wp+=("$(pkg-config --variable=pkgdatadir wayland-protocols)/$p.xml"); done
-for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" \
-  "$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-data-control/ext-data-control-v1.xml" "${wp[@]}" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml; do
+# Wayland protocol code. Ours first, so older distributions can build it too; wayland.xml as well, because its
+# interface tables are data, which run-time stubs can't forward.
+sys=$(pkg-config --variable=pkgdatadir wayland-protocols)
+for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml \
+  "$sys/stable/xdg-shell/xdg-shell.xml" "$sys/unstable/xdg-output/xdg-output-unstable-v1.xml"; do
   [ -e "$x" ] || continue; b=$(basename "$x" .xml)
   [ -e "$obj/$b-client.h" ] && continue
   [ "$(basename "$x")" = wayland.xml ] || wayland-scanner client-header "$x" "$obj/$b-client.h"; wayland-scanner private-code "$x" "$obj/$b-proto.c"
 done
 pids=()
-for f in native/common/*.c native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/wlr/*.c native/linux/portal/*.c \
+for f in native/common/*.c native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/wlr/*.c native/linux/portal/*.c native/linux/login/*.c \
          native/linux-hyprland/*.c native/linux-hyprland/src/*.c "$obj"/*-proto.c; do
   [ -e "$f" ] || continue
   case $(basename "$f") in *_test.c|*_bench.c|test_*|probe*) continue ;; esac

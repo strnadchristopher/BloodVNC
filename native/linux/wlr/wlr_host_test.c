@@ -69,7 +69,9 @@ int main(int argc, char **argv) {
   for (int i = 0; i < 20; i++) { paint(-1); drain(50); }
 
   bv_stream_config cfg = { .target_kind = mon ? BV_TARGET_MONITOR : BV_TARGET_DESKTOP, .target_id = mon, .codecs = BV_CODEC_H264 | BV_CODEC_HEVC, .max_fps = 240 };
-  if (bv_host_stream_start(&cfg, &s) < 0) return fail("start");
+  int32_t started; /* a portal has to be allowed first */
+  for (int i = 0; (started = bv_host_stream_start(&cfg, &s)) == BV_E_PERMISSION && i < 200; i++) drain(100);
+  if (started < 0) return fail("start");
   n = frame(s, 1000, &f, &p);
   if (n < 0) fail("first frame");
   CHECK(n > 0 && f.flags & BV_FRAME_KEY && f.id == 1, "first frame is a key frame: %ux%u codec %u, %d bytes", f.width, f.height, f.codec, n);

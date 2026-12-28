@@ -229,4 +229,3 @@ API int32_t bv_shell_tray_close(void) {
   return 0;
 }
 /* The login-screen service isn't built yet: say so rather than pretend. */
-API int32_t bv_shell_service(int32_t action) { return action == 0 ? 0 : bv_set_error(BV_E_UNSUPPORTED, "the login-screen service isn't available on Linux yet"); }

@@ -82,3 +82,9 @@ __attribute__((visibility("default"))) int32_t bv_shell_autostart(int32_t action
   fprintf(f, "[Desktop Entry]\nType=Application\nName=BloodVNC\nExec=\"%s\" host\nIcon=bloodvnc\nX-GNOME-Autostart-enabled=true\n", exe);
   return fclose(f) == 0 ? 1 : BV_E_FAIL;
 }
+
+/* The system service is this same program, started as `bloodvnc --bv-service ...`; see login/keeper.c. */
+int bv_keeper_main(int argc, char **argv);
+__attribute__((constructor)) static void service_entry(int argc, char **argv) {
+  if (argc > 1 && !strcmp(argv[1], "--bv-service")) _exit(bv_keeper_main(argc, argv));
+}

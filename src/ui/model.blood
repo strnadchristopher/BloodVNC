@@ -83,6 +83,8 @@ pub enum Msg {
     ToggleShare
     Kick(u64)
     Net(bloodvnc.ui.Net)
+    /// A new screen has been drawn, so its field can take the keyboard.
+    Settled
 }
 
 pub struct State {
@@ -122,6 +124,15 @@ pub fn clean_code(text: str) -> str {
 pub fn spaced_code(code: str) -> str {
     if code.len() <= 4 { return code.clone() }
     "${code[0..4]} ${code[4..code.len()]}"
+}
+
+/// The field a person types in next, if this screen has one.
+pub fn typing_place(s: bloodvnc.ui.State) -> ui.Id {
+    match s.screen {
+        .Home => ui.key("root").child("connect").child("address")
+        .Pair => ui.key("root").child("pair").child("code")
+        _ => ui.Id.none()
+    }
 }
 
 priv fn start(mut s: bloodvnc.ui.State, address: str) {
@@ -175,6 +186,7 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
         }
         .Kick(id) => s.out.push(.Kick { id })
         .Net(news) => hear(mut s, move news)
+        .Settled => {}
     }
 }
 

@@ -61,6 +61,9 @@ int32_t bv_shell_data_dir(uint8_t *buf, size_t cap) {
         NSString *base = getuid() == 0 ? @"/Library/Application Support"
                                        : [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"];
         NSString *dir = [base stringByAppendingPathComponent:@"BloodVNC"];
+        // The login-screen host reads its owner's folder, so a device removed there is gone here too.
+        const char *owner = getuid() == 0 ? getenv("BLOODVNC_OWNER_DATA") : NULL;
+        if (owner) return bvm_put(@(owner), buf, cap);
         NSError *e = nil;
         if (![NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES
                                                       attributes:@{NSFilePosixPermissions: @0700} error:&e])

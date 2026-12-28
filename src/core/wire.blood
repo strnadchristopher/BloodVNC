@@ -189,6 +189,10 @@ pub struct Assembler { priv parts: Vec<Partial>, priv epoch: u32, priv done: u64
 
 /// Frames held while an earlier one is repaired.
 const HOLD_MAX: u64 = 40
+/// Memory for unfinished frames. A host may announce many big ones and never finish them.
+const HOLD_BYTES: u64 = 64 * 1024 * 1024
+/// A larger step in frame numbers is no lost picture, and would make every later one look old.
+const JUMP_MAX: u64 = 1_000_000
 
 pub fn assembler() -> Assembler { Assembler { parts: [], epoch: 0, done: 0, shown: [] } }
 
@@ -211,11 +215,18 @@ priv fn blank(id: u64, now: u64) -> Partial { Partial { id, count: 0, got: 0, ha
 priv fn slot_for(mut a: Assembler, epoch: u32, id: u64, now: u64) -> Option<u64> {
     if epoch < a.epoch { return .None }
     if epoch > a.epoch { a.epoch = epoch; a.done = 0; a.parts = []; a.shown = [] }
-    if id <= a.done { return .None }
+    if id <= a.done || id - a.done > JUMP_MAX { return .None }
     for i in 0..a.parts.len() { if a.parts[i].id == id { return .Some(i) } }
     if a.parts.len() >= HOLD_MAX * 2 { return .None }
     a.parts.push(blank(id, now))
     .Some(a.parts.len() - 1)
+}
+
+/// Whether `more` bytes still fit beside the frames already held.
+priv fn has_room(a: Assembler, more: u64) -> bool {
+    let held: u64 = 0
+    for p in a.parts { held += p.blob.len() }
+    held + more <= HOLD_BYTES
 }
 
 /// Takes one decrypted video datagram. True when it completes a frame.
@@ -231,6 +242,7 @@ pub fn accept_piece(mut a: Assembler, data: [u8], now: u64) -> bool {
     if index + 1 < count && body.len() != FRAG_DATA { return false }
     let .Some(slot) = slot_for(mut a, epoch, id, now) else { return false }
     if a.parts[slot].count == 0 {
+        if !has_room(a, count * FRAG_DATA) { return false }
         a.parts[slot].count = count
         a.parts[slot].have = Vec.filled<bool>(count, false)
         a.parts[slot].blob = zeros(count * FRAG_DATA)
@@ -249,8 +261,10 @@ pub fn accept_piece(mut a: Assembler, data: [u8], now: u64) -> bool {
 pub fn accept_whole(mut a: Assembler, epoch: u32, blob: [u8], now: u64) {
     let .Some(f) = get_frame(blob) else { return }
     let .Some(slot) = slot_for(mut a, epoch, f.id, now) else { return }
+    if whole(a.parts[slot]) || !has_room(a, blob.len()) { return }
     a.parts[slot].count = 1
     a.parts[slot].got = 1
+    a.parts[slot].have = [true]
     a.parts[slot].blob = std.slice.to_vec(blob)
     a.parts[slot].size = blob.len()
 }

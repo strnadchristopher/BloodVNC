@@ -191,11 +191,23 @@ static int put_file(const char *path, const char *text, int from, mode_t mode) {
   if (fd >= 0) close(fd);
   return ok && rename(tmp, path) == 0 ? 0 : -1;
 }
-static int install(void) {
-  char unit[1024]; int self = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+static int copy_self(void) {
+  int self = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
   /* A root service must not run a file its user could replace, so it gets its own copy. */
   mkdir("/usr/local/lib/bloodvnc", 0755);
-  if (self < 0 || put_file(PROGRAM, NULL, self, 0755) < 0) { fprintf(stderr, "can't write %s: %s\n", PROGRAM, strerror(errno)); return 1; }
+  if (self < 0 || put_file(PROGRAM, NULL, self, 0755) < 0) { fprintf(stderr, "can't write %s: %s\n", PROGRAM, strerror(errno)); return -1; }
+  close(self);
+  return 0;
+}
+/* For packages: an update brings the service's copy along. Nothing happens when the service isn't installed. */
+static int update(void) {
+  struct stat st;
+  if (lstat(UNIT, &st) < 0 || lstat(PROGRAM, &st) < 0) return 0;
+  return copy_self() < 0 || system("systemctl try-restart bloodvnc.service") ? 1 : 0;
+}
+static int install(void) {
+  char unit[1024];
+  if (copy_self() < 0) return 1;
   snprintf(unit, sizeof unit,
            "[Unit]\nDescription=BloodVNC on the login screen\nAfter=systemd-logind.service systemd-user-sessions.service network.target\n\n"
            "[Service]\nExecStart=" PROGRAM " --bv-service run %u\nExecStartPre=-/sbin/modprobe uinput\nRestart=on-failure\nRestartSec=3\n"
@@ -209,13 +221,14 @@ static int uninstall(void) {
   unlink(UNIT); unlink(PROGRAM); rmdir("/usr/local/lib/bloodvnc");
   return system("systemctl daemon-reload") ? 1 : 0;
 }
-/* bloodvnc --bv-service install|remove|run [UID]. The owner defaults to whoever used sudo or pkexec. */
+/* bloodvnc --bv-service install|update|remove|run [UID]. The owner defaults to whoever used sudo or pkexec. */
 int bv_keeper_main(int argc, char **argv) {
   const char *what = argc > 2 ? argv[2] : "", *u = argc > 3 ? argv[3] : getenv("PKEXEC_UID"); char *end = NULL;
   if (!u) u = getenv("SUDO_UID");
   if (geteuid() != 0) { fprintf(stderr, "This needs root: sudo bloodvnc --bv-service %s\n", *what ? what : "install"); return 1; }
   setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
   if (!strcmp(what, "remove")) return uninstall();
+  if (!strcmp(what, "update")) return update();
   unsigned long id = u ? strtoul(u, &end, 10) : 0; struct passwd *pw = id && end && !*end ? getpwuid((uid_t)id) : NULL;
   if (!pw || (size_t)snprintf(owner.name, sizeof owner.name, "%s", pw->pw_name) >= sizeof owner.name ||
       (size_t)snprintf(owner.home, sizeof owner.home, "%s", pw->pw_dir) >= sizeof owner.home) { fprintf(stderr, "whose computer is it? Add their user id\n"); return 2; }

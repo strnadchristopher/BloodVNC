@@ -184,9 +184,9 @@ typedef struct {
   /* cursor */
   atomic_int cagain; /* the monitor came back: open the pointer capture again */
   pthread_mutex_t cmu; conn cc; capture ccap; struct ext_image_copy_capture_cursor_session_v1 *cs; struct wl_buffer *cbuf; uint8_t *cpix; size_t ccap_len;
-  uint32_t cw, ch, chw, chh; uint8_t *cimg; int cx, cy, chx, chy, cvis, cmoved; uint64_t cserial; double lw, lh; char cout[64];
+  uint32_t cw, ch, chw, chh; uint8_t *cimg; int cx, cy, chx, chy, cvis, cmoved, painted, wasrel; uint64_t cserial; double lx, ly, lw, lh; char cout[64];
   /* input, guarded by in.mu */
-  struct zwlr_virtual_pointer_v1 *ptr; char pout[64]; uint8_t keys[768]; uint32_t buttons; int32_t accx, accy;
+  struct zwlr_virtual_pointer_v1 *ptr; char pout[64]; uint8_t keys[768]; uint32_t buttons; int32_t accx, accy; atomic_int rel; /* rel: the viewer has captured the pointer */
 } stream;
 
 static stream *slots[8]; static pthread_mutex_t table = PTHREAD_MUTEX_INITIALIZER; static uint64_t next_id = 1;
@@ -552,12 +552,21 @@ static void cursor_close(stream *s) {
   cap_disarm(&s->ccap); if (s->cbuf) wl_buffer_destroy(s->cbuf); if (s->cpix) munmap(s->cpix, s->ccap_len);
   s->cbuf = NULL; s->cpix = NULL; s->cs = NULL; conn_close(&s->cc); memset(&s->ccap, 0, sizeof s->ccap);
 }
+/* With a software cursor Hyprland paints the pointer into the monitor's picture, whatever the capture asks for. That is a setting,
+ * but also happens by itself, for example when the graphics card can't show the pointer. */
+static int painted(stream *s) {
+  char *r = ctl("j/getoption cursor:no_hardware_cursors"); int yes = r && js_num(r, "int") == 1; free(r);
+  if (yes) return 1;
+  r = ctl("j/monitors"); const char *m = monitor_by(r ? r : "", s->cout, 0), *v = m ? js_get(m, "directScanoutBlockedBy") : NULL;
+  if (v && *v == '[') { const char *sw = strstr(v, "\"SW\""), *end = strchr(v, ']'); yes = sw && end && sw < end; }
+  free(r); return yes;
+}
 static int32_t cursor_open(stream *s) {
   snprintf(s->cout, sizeof s->cout, "%s", s->out);
   char *mons = ctl("j/monitors"); const char *m = monitor_by(mons ? mons : "", s->cout, 0);
   if (m) {
     double sc = js_num(m, "scale"); if (sc <= 0) sc = 1;
-    s->lw = js_num(m, "width") / sc; s->lh = js_num(m, "height") / sc;
+    s->lx = js_num(m, "x"); s->ly = js_num(m, "y"); s->lw = js_num(m, "width") / sc; s->lh = js_num(m, "height") / sc;
     if ((int)js_num(m, "transform") & 1) { double t = s->lw; s->lw = s->lh; s->lh = t; }
   }
   free(mons);
@@ -587,12 +596,14 @@ int32_t bv_hypr_host_cursor(uint64_t id, uint32_t timeout_ms, uint64_t known, bv
     if ((atomic_exchange(&s->cagain, 0) || strcmp(s->cout, s->out)) && s->cc.d) cursor_close(s);
     if (!s->cc.d && (r = cursor_open(s)) < 0) { cursor_close(s); break; }
     capture *c = &s->ccap; size_t n = (size_t)s->chw * s->chh * 4;
-    int fresh = s->cimg && s->cserial && s->cserial != known;
+    int fresh = s->cimg && s->cserial && s->cserial != known, rel = atomic_load(&s->rel);
+    if ((rel && s->cvis) != s->wasrel) { s->wasrel = rel && s->cvis; s->painted = s->wasrel && painted(s); s->cmoved = 1; }
     if (fresh || s->cmoved) {
       if (fresh && n > cap) { r = BV_E_SPACE; break; }
       double W = s->lw > 1 ? s->lw - 1 : 1, H = s->lh > 1 ? s->lh - 1 : 1;
       *info = (bv_cursor){ .serial = s->cserial, .x = (int32_t)lround(fmin(fmax(s->cx / W, 0), 1) * 65535), .y = (int32_t)lround(fmin(fmax(s->cy / H, 0), 1) * 65535),
-        .visible = (uint32_t)s->cvis, .width = s->chw, .height = s->chh, .hot_x = (uint32_t)(s->chx > 0 ? s->chx : 0), .hot_y = (uint32_t)(s->chy > 0 ? s->chy : 0) };
+        .visible = s->cvis && !s->painted, /* a captured viewer draws the pointer too: don't show two */
+        .width = s->chw, .height = s->chh, .hot_x = (uint32_t)(s->chx > 0 ? s->chx : 0), .hot_y = (uint32_t)(s->chy > 0 ? s->chy : 0) };
       s->cmoved = 0; r = 1; if (fresh) { memcpy(buf, s->cimg, n); r = (int32_t)n; }
       break;
     }
@@ -657,12 +668,30 @@ static const uint32_t btn[6] = { 0, 0x110, 0x112, 0x111, 0x113, 0x114 };
 static void release_all(stream *s) {
   for (uint32_t k = 0; k < COUNT(s->keys); k++) if (s->keys[k]) { key(k, 0); s->keys[k] = 0; }
   if (s->ptr) for (int b = 1; b < 6; b++) if (s->buttons >> b & 1) { zwlr_virtual_pointer_v1_button(s->ptr, ms(), btn[b], 0); zwlr_virtual_pointer_v1_frame(s->ptr); }
-  s->buttons = 0; s->accx = s->accy = 0;
+  s->buttons = 0; s->accx = s->accy = s->rel = 0;
 }
 static void move_to(stream *s, int32_t x, int32_t y) { /* the middle of the pixel, so rounding can't land next door */
   uint32_t W = s->ew ? s->ew : 65536, H = s->eh ? s->eh : 65536; int64_t cx = x < 0 ? 0 : x > 65535 ? 65535 : x, cy = y < 0 ? 0 : y > 65535 ? 65535 : y;
   uint32_t px = (uint32_t)((cx * (W - 1) + 32767) / 65535), py = (uint32_t)((cy * (H - 1) + 32767) / 65535);
   zwlr_virtual_pointer_v1_motion_absolute(s->ptr, ms(), 2 * px + 1, 2 * py + 1, 2 * W, 2 * H); zwlr_virtual_pointer_v1_frame(s->ptr);
+}
+/* Relative movement is in Hyprland's layout pixels: rotation and scale don't apply, just as for a real mouse. A game that locks
+ * the pointer gets the movement itself; one that confines it is held to its own area by Hyprland. */
+static void move_by(stream *s, int32_t x, int32_t y) {
+  int64_t ax = (int64_t)s->accx + x, ay = (int64_t)s->accy + y; wl_fixed_t dx = (wl_fixed_t)(ax / 256), dy = (wl_fixed_t)(ay / 256);
+  s->accx = (int32_t)(ax - (int64_t)dx * 256); s->accy = (int32_t)(ay - (int64_t)dy * 256); s->rel = 1;
+  if (!dx && !dy) return;
+  zwlr_virtual_pointer_v1_motion(s->ptr, ms(), dx, dy); zwlr_virtual_pointer_v1_frame(s->ptr);
+}
+/* With no game holding it, the pointer could walk onto a monitor the viewer can't see. Bring it back to the edge it left by.
+ * Only asks Hyprland where it is when the last report was at an edge or outside. */
+static void stay_in(stream *s) {
+  double x = s->cx, y = s->cy, W = s->lw, H = s->lh;
+  if (W < 2 || H < 2 || strcmp(s->cout, s->out) || (s->cvis && x > 2 && y > 2 && x < W - 3 && y < H - 3)) return;
+  wl_display_roundtrip(in.c.d); char *pos = ctl("j/cursorpos"); if (!pos) return;
+  x = js_num(pos, "x") - s->lx; y = js_num(pos, "y") - s->ly; free(pos);
+  if (x >= 0 && y >= 0 && x < W && y < H) return;
+  move_to(s, (int32_t)lround(fmin(fmax(x / (W - 1), 0), 1) * 65535), (int32_t)lround(fmin(fmax(y / (H - 1), 0), 1) * 65535));
 }
 static void scroll(stream *s, uint32_t axis, int32_t v) {
   if (!v) return;
@@ -680,11 +709,12 @@ int32_t bv_hypr_host_input(uint64_t id, const bv_input *e, size_t n) {
     else { s->ptr = zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(in.c.vptr, in.c.seat, o); snprintf(s->pout, sizeof s->pout, "%s", s->out); }
   }
   for (; r >= 0 && n; n--, e++) switch (e->type) {
-    case BV_IN_MOVE: move_to(s, e->x, e->y); break;
-    case BV_IN_REL_MOVE: zwlr_virtual_pointer_v1_motion(s->ptr, ms(), e->x / 256, e->y / 256); zwlr_virtual_pointer_v1_frame(s->ptr); break;
+    case BV_IN_MOVE: s->rel = 0; move_to(s, e->x, e->y); break;
+    case BV_IN_REL_MOVE: move_by(s, e->x, e->y); break;
     case BV_IN_BUTTON:
       if (e->code < 1 || e->code > 5) break;
-      move_to(s, e->x, e->y); zwlr_virtual_pointer_v1_button(s->ptr, ms(), btn[e->code], e->value ? 1 : 0); zwlr_virtual_pointer_v1_frame(s->ptr);
+      if (!(e->flags & BV_IN_NO_POS)) move_to(s, e->x, e->y);
+      zwlr_virtual_pointer_v1_button(s->ptr, ms(), btn[e->code], e->value ? 1 : 0); zwlr_virtual_pointer_v1_frame(s->ptr);
       if (e->value) s->buttons |= 1u << e->code; else s->buttons &= ~(1u << e->code);
       break;
     case BV_IN_SCROLL: scroll(s, WL_POINTER_AXIS_VERTICAL_SCROLL, e->y); scroll(s, WL_POINTER_AXIS_HORIZONTAL_SCROLL, e->x); break;
@@ -692,6 +722,7 @@ int32_t bv_hypr_host_input(uint64_t id, const bv_input *e, size_t n) {
     case BV_IN_TEXT: type(e->code); break;
     case BV_IN_RELEASE_ALL: release_all(s); break;
   }
+  if (r >= 0 && s->rel) stay_in(s);
   if (in.c.d && (wl_display_flush(in.c.d) < 0 && errno != EAGAIN)) { input_close(); s->ptr = NULL; r = bv_set_error(BV_E_GONE, "lost the connection to Hyprland"); }
   else if (in.c.d) conn_wait(&in.c, -1, -1, 0); /* take in output changes and keymaps */
   pthread_mutex_unlock(&in.mu); drop(s);
@@ -735,6 +766,8 @@ int32_t bv_hypr_host_stream_stop(uint64_t id) {
 
 /* ---- Session list ------------------------------------------------------------------------------------- */
 static int watch = -1; static pthread_mutex_t watch_mu = PTHREAD_MUTEX_INITIALIZER;
+static atomic_int locked = -1; /* -1: not asked yet. Hyprland sends no event for it, so sessions_wait looks each time it is called. */
+static void look_locked(void) { char *l = ctl("j/locked"); locked = !l || js_true(l, "locked"); free(l); }
 
 int32_t bv_hypr_host_sessions(uint8_t *buf, size_t cap) {
   char *mons = ctl("j/monitors"), *wss = ctl("j/workspaces"), *lock = ctl("j/locked"), *out = NULL; size_t n = 0; int32_t r;
@@ -778,7 +811,13 @@ int32_t bv_hypr_host_sessions_wait(uint32_t timeout_ms) {
       for (size_t i = 0; i < COUNT(want); i++) { size_t k = strlen(want[i]); if (!strncmp(q, want[i], k) && !strncmp(q + k, ">>", 2)) hit = 1; }
   }
   int gone = watch < 0; pthread_mutex_unlock(&watch_mu);
+  look_locked();
   return gone ? bv_set_error(BV_E_GONE, "Hyprland isn't answering") : hit;
+}
+int32_t bv_hypr_host_features(uint64_t id) {
+  stream *s = hold(id); if (!s) return 0;
+  drop(s); if (locked < 0) look_locked();
+  return locked ? 0 : BV_FEATURE_RELATIVE; /* nothing on the lock screen wants it */
 }
 int32_t bv_hypr_host_presence(const uint8_t *who, size_t len) {
   char w[64]; size_t n = 0;

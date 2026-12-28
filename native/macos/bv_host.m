@@ -1,5 +1,6 @@
 // What this Mac can show, and streams of it: ScreenCaptureKit in, encoded frames out.
 #import "bv_mac.h"
+#include <stdatomic.h>
 #import <AppKit/AppKit.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
 #import <IOKit/hidsystem/IOHIDParameter.h>
@@ -200,7 +201,7 @@ int32_t bv_host_sessions_wait(uint32_t timeout_ms) {
     uint64_t _clickAt;
     CGPoint _clickPos;
     uint32_t _clickButton;
-    double _sx, _sy;
+    double _sx, _sy, _rx, _ry;  // scroll and movement smaller than one step, kept for the next
     NSMutableIndexSet *_keys;
 
     // Pointer state, for bv_host_cursor.
@@ -517,6 +518,10 @@ static CGEventFlags modifier_bit(uint32_t usage) {
 
 - (void)moveTo:(CGPoint)p dx:(double)dx dy:(double)dy {
     _pos = p;
+    // Apps read whole steps, so carry the rest over.
+    _rx += dx, _ry += dy;
+    dx = trunc(_rx), dy = trunc(_ry);
+    _rx -= dx, _ry -= dy;
     CGEventType t = _buttons & 2 ? kCGEventLeftMouseDragged : _buttons & 8 ? kCGEventRightMouseDragged : _buttons ? kCGEventOtherMouseDragged : kCGEventMouseMoved;
     CGMouseButton b = _buttons & 2 ? kCGMouseButtonLeft : _buttons & 8 ? kCGMouseButtonRight : _buttons & 16 ? 3 : _buttons & 32 ? 4 : kCGMouseButtonCenter;
     CGEventRef e = CGEventCreateMouseEvent(_src, t, p, b);
@@ -524,6 +529,8 @@ static CGEventFlags modifier_bit(uint32_t usage) {
     CGEventSetFlags(e, _mods);
     CGEventSetIntegerValueField(e, kCGMouseEventDeltaX, (int64_t)lround(dx));
     CGEventSetIntegerValueField(e, kCGMouseEventDeltaY, (int64_t)lround(dy));
+    CGEventSetDoubleValueField(e, kCGEventUnacceleratedPointerMovementX, dx);
+    CGEventSetDoubleValueField(e, kCGEventUnacceleratedPointerMovementY, dy);
     [self post:e];
 }
 
@@ -563,6 +570,13 @@ static CGEventFlags modifier_bit(uint32_t usage) {
         return bvm_fail(BV_E_PERMISSION, @"allow BloodVNC in System Settings > Privacy & Security > Accessibility");
     }
     pthread_mutex_lock(&_inMu);
+    // Games move the pointer themselves, so a captured mouse starts from where it really is.
+    for (size_t i = 0; i < n; i++) {
+        if (ev[i].type != BV_IN_REL_MOVE && !(ev[i].type == BV_IN_BUTTON && ev[i].flags & BV_IN_NO_POS)) continue;
+        CGEventRef now = CGEventCreate(NULL);
+        if (now) _pos = CGEventGetLocation(now), CFRelease(now);
+        break;
+    }
     for (size_t i = 0; i < n; i++) {
         const bv_input *e = &ev[i];
         switch (e->type) {
@@ -581,7 +595,7 @@ static CGEventFlags modifier_bit(uint32_t usage) {
             break;
         }
         case BV_IN_BUTTON: {
-            CGPoint p = [self pointX:e->x y:e->y];
+            CGPoint p = e->flags & BV_IN_NO_POS ? _pos : [self pointX:e->x y:e->y];
             if (!CGPointEqualToPoint(p, _pos)) [self moveTo:p dx:p.x - _pos.x dy:p.y - _pos.y];
             [self button:e->code down:e->value != 0];
             break;
@@ -767,6 +781,19 @@ int32_t bv_host_stream_stop(uint64_t h) {
 }
 int32_t bv_host_cursor(uint64_t h, uint32_t ms, uint64_t known, bv_cursor *info, uint8_t *buf, size_t cap) {
     @autoreleasepool { STREAM(h); return [s cursor:ms known:known info:info buf:buf cap:cap]; }
+}
+// Relative movement needs Accessibility approval and an unlocked session. Checked at most once a second.
+int32_t bv_host_features(uint64_t h) {
+    static _Atomic uint64_t at;
+    static _Atomic int32_t mask;
+    uint64_t now = bvm_now_ns();
+    if (at && now - at < NSEC_PER_SEC) return mask;
+    at = now;
+    @autoreleasepool {
+        NSDictionary *d = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+        BOOL ok = d && ![d[@"CGSSessionScreenIsLocked"] boolValue] && [d[(id)kCGSessionLoginDoneKey] boolValue] && CGPreflightPostEventAccess();
+        return mask = ok ? BV_FEATURE_RELATIVE : 0;
+    }
 }
 int32_t bv_host_input(uint64_t h, const bv_input *ev, size_t n) {
     @autoreleasepool { STREAM(h); return [s input:ev count:n]; }

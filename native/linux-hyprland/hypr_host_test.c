@@ -6,6 +6,8 @@
  *   text ID "string"           types it on monitor ID
  *   mouse ID X Y               at X,Y (0-65535): each button, a drag, wheel and fine scrolling, on monitor ID
  *   wsinput ID                 the same plus keys, on hidden workspace ID
+ *   rel ID X Y DX DY N [EVERY [abs]]  goes to X,Y and clicks, then N relative moves of DX,DY pixels, clicking after each EVERY;
+ *                              abs clicks with a position, as an uncaptured viewer does
  *   cursor ID [seconds]        prints cursor updates */
 #include "bloodvnc.h"
 #include "bv_codec.h"
@@ -114,6 +116,35 @@ int main(int argc, char **argv) {
     static const uint32_t hid[] = { 0x04, 0x1e, 0x28 }; /* a 1 enter */
     for (size_t i = 0; ws && i < 6; i++) { bv_input k = { .type = BV_IN_KEY, .code = hid[i / 2], .value = !(i & 1) }; r |= bv_hypr_host_input(s, &k, 1) < 0; usleep(40000); }
     bv_hypr_host_stream_stop(s);
+  } else if (!strcmp(c, "rel") && argc > 7) {
+    uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3); int x = atoi(argv[3]), y = atoi(argv[4]), n = atoi(argv[7]), every = argc > 8 ? atoi(argv[8]) : 0, ab = argc > 9; bv_cursor k = { 0 }; bv_frame f;
+    bv_hypr_host_stream_next(s, 1000, &f, buf, sizeof buf);
+    bv_input go[] = { { .type = BV_IN_MOVE, .x = x - 900, .y = y }, { .type = BV_IN_MOVE, .x = x, .y = y }, { .type = BV_IN_BUTTON, .code = 1, .value = 1, .x = x, .y = y }, { .type = BV_IN_BUTTON, .code = 1, .x = x, .y = y } };
+    for (int i = 0; i < 4; i++) { r |= bv_hypr_host_input(s, go + i, 1) < 0; usleep(200000); } sleep(1); puts("moving");
+    bv_input w = { .type = BV_IN_KEY, .code = 0x1a, .value = 1 }; if (every) bv_hypr_host_input(s, &w, 1);
+    for (int i = 1; i <= n; i++) {
+      bv_input m = { .type = BV_IN_REL_MOVE, .x = (int32_t)lround(atof(argv[5]) * 65536), .y = (int32_t)lround(atof(argv[6]) * 65536) }; r |= bv_hypr_host_input(s, &m, 1) < 0;
+      if (every && i % every == 0) for (int v = 1; v >= 0; v--) { bv_input at = { .type = BV_IN_MOVE, .x = x, .y = y }, b = { .type = BV_IN_BUTTON, .code = 1, .value = v, .flags = BV_IN_NO_POS }; if (ab) bv_hypr_host_input(s, &at, 1); bv_hypr_host_input(s, &b, 1); }
+      bv_hypr_host_cursor(s, 4, k.serial, &k, buf, sizeof buf); usleep(1000);
+    }
+    for (int i = 0; i < 20; i++) bv_hypr_host_cursor(s, 20, k.serial, &k, buf, sizeof buf);
+    printf("pointer now %d,%d visible %u\n", k.x, k.y, k.visible);
+    if (every && getenv("LETGO")) { bv_input a = { .type = BV_IN_RELEASE_ALL }; bv_hypr_host_input(s, &a, 1); sleep(1); }
+    else if (every) { /* leave W down, open the game's menu, move there, then let go of everything */
+      for (int v = 1; v >= 0; v--) { bv_input esc = { .type = BV_IN_KEY, .code = 0x29, .value = v }; bv_hypr_host_input(s, &esc, 1); usleep(60000); }
+      usleep(500000); char at[200]; FILE *q;
+      for (int j = 0; j < 2; j++) {
+        if ((q = popen("hyprctl cursorpos", "r"))) { if (fgets(at, sizeof at, q)) printf("menu pointer %s", at); pclose(q); }
+        for (int i = 0; i < 100 && !j; i++) { bv_input m = { .type = BV_IN_REL_MOVE, .x = 2 << 16, .y = 1 << 16 }; bv_hypr_host_input(s, &m, 1); usleep(2000); }
+        for (int i = 0; i < 10; i++) bv_hypr_host_cursor(s, 20, k.serial, &k, buf, sizeof buf);
+        printf("  reported visible %u\n", k.visible);
+      }
+    }
+    bv_input up = { .type = BV_IN_RELEASE_ALL }; bv_hypr_host_input(s, &up, 1); usleep(200000); bv_hypr_host_stream_stop(s);
+  } else if (!strcmp(c, "features") && argc > 3) { /* features MONITOR SECONDS: prints each change */
+    uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3), t0 = bv_now(), end = t0 + (uint64_t)(atof(argv[3]) * 1e9); int was = -9;
+    while (bv_now() < end) { int f = bv_hypr_host_features(s); if (f != was) printf("%.1f s: features %d\n", (bv_now() - t0) / 1e9, was = f); fflush(stdout); bv_hypr_host_sessions_wait(250); }
+    bv_hypr_host_stream_stop(s); printf("after stop: features %d\n", bv_hypr_host_features(s));
   } else if (!strcmp(c, "cursor") && argc > 2) {
     uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3), known = 0, end = bv_now() + (uint64_t)((argc > 3 ? atof(argv[3]) : 2) * 1e9); bv_cursor k;
     while (bv_now() < end) { int n = bv_hypr_host_cursor(s, 200, known, &k, buf, sizeof buf); if (n < 0) return die("cursor", n); if (n) printf("%d serial %llu at %d,%d visible %u %ux%u hot %u,%u\n", n, (unsigned long long)k.serial, k.x, k.y, k.visible, k.width, k.height, k.hot_x, k.hot_y); if (n > 1) known = k.serial; }

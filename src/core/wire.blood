@@ -48,14 +48,21 @@ pub fn put_frame(mut b: std.bytes.Bytes, f: Frame) {
     b.push_u32_le(0)
 }
 
+/// The largest picture a viewer takes: 8K, with its height rounded up the way encoders do.
+pub const PIXELS_MAX: u64 = 7680 * 4352
+
+/// Refuses a picture that would need more memory than any real screen.
 pub fn get_frame(data: [u8]) -> Option<Frame> {
     if data.len() < FRAME_HEADER { return .None }
     let r = std.bytes.Reader.new(data)
-    .Some(Frame {
+    let f = Frame {
         id: r.u64_le() ?? 0, capture_ns: r.u64_le() ?? 0, encode_ns: r.u64_le() ?? 0,
         width: r.u32_le() ?? 0, height: r.u32_le() ?? 0, codec: r.u32_le() ?? 0,
         flags: r.u32_le() ?? 0, ref_id_lo: r.u32_le() ?? 0, reserved: 0,
-    })
+    }
+    // Two 32-bit sides can't overflow 64 bits.
+    if f.width.to_u64() * f.height.to_u64() > PIXELS_MAX { return .None }
+    .Some(f)
 }
 
 pub fn put_config(mut b: std.bytes.Bytes, c: StreamConfig) {

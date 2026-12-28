@@ -273,3 +273,11 @@ test "a saved computer survives its line, odd names included" {
     assert !std.text.contains(machine_line(m, false), "0102ff")
     assert machine_of("{}") is .None && machine_of("junk") is .None
 }
+
+test "a picture larger than 8K is refused" {
+    for (w, h, fine) in [(7680u32, 4320u32, true), (11520, 2160, true), (8192, 8192, false), (0xffffffff, 0xffffffff, false)] {
+        let b = std.bytes.Bytes.new()
+        put_frame(mut b, Frame { id: 1, width: w, height: h })
+        assert (get_frame(b) is .Some(_)) == fine
+    }
+}

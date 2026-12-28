@@ -55,7 +55,15 @@ pub fn report_save(r: Report, dir: str) needs { std.sys.Fs } {
     b.push_str("Picture behind the other computer: typical $typical ms, worst $worst ms\n")
     b.push_str("Mouse and key round trip: typical $reply ms, worst $slowest ms\n\nThe last seconds, one line each:\n")
     r.lines.with { mut l => for x in l { b.push_str(x) } }
-    try { std.sys.Fs.write("$dir/latency.txt", std.bytes.of_str(b.into_str_lossy()))? } catch { _ => {} }
+    // Not synced to disk: a busy disk would hold up closing the window.
+    try {
+        let fd = std.sys.Fs.open("$dir/latency.txt", .ReadWriteCreateTrunc)?
+        {
+            errdefer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd, std.bytes.of_str(b.into_str_lossy()))?
+        }
+        std.sys.Fs.close(move fd)?
+    } catch { _ => {} }
 }
 
 test "the report gives the median and the worst" {

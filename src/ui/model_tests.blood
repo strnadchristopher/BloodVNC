@@ -1,0 +1,46 @@
+namespace bloodvnc.ui
+
+test "a pasted code keeps only its eight digits" {
+    assert bloodvnc.ui.clean_code(" 4820-5173 99") == "48205173"
+    assert bloodvnc.ui.spaced_code("48205173") == "4820 5173"
+}
+
+test "pairing goes address, code, picker" {
+    let s = bloodvnc.ui.State {}
+    bloodvnc.ui.update(mut s, .Address(" studio "))
+    bloodvnc.ui.update(mut s, .Submit)
+    assert s.screen is .Connecting
+    assert s.address == "studio"
+    bloodvnc.ui.update(mut s, .Net(.NeedCode { name: "studio" }))
+    bloodvnc.ui.update(mut s, .Code("1234"))
+    bloodvnc.ui.update(mut s, .Submit)
+    assert s.screen is .Pair
+    bloodvnc.ui.update(mut s, .Code("1234 5678"))
+    bloodvnc.ui.update(mut s, .Submit)
+    assert s.out.len() == 2
+    bloodvnc.ui.update(mut s, .Net(.Failed { why: .WrongCode }))
+    assert s.screen is .Pair && s.code == ""
+    bloodvnc.ui.update(mut s, .Code("87654321"))
+    bloodvnc.ui.update(mut s, .Submit)
+    bloodvnc.ui.update(mut s, .Net(.Connected { name: "studio" }))
+    assert s.screen is .Pick
+}
+
+test "an answer after Back changes nothing" {
+    let s = bloodvnc.ui.State {}
+    bloodvnc.ui.update(mut s, .Address("studio"))
+    bloodvnc.ui.update(mut s, .Submit)
+    bloodvnc.ui.update(mut s, .Back)
+    bloodvnc.ui.update(mut s, .Net(.Connected { name: "studio" }))
+    bloodvnc.ui.update(mut s, .Net(.Failed { why: .Unreachable }))
+    assert s.screen is .Home && s.trouble is .None
+}
+
+test "the map keeps offsets, including monitors left of and above zero" {
+    let ms: Vec<bloodvnc.ui.Monitor> = []
+    ms.push(bloodvnc.ui.Monitor { id: 0, name: "a", x: 0.0, y: 0.0, width: 2000.0, height: 1000.0 })
+    ms.push(bloodvnc.ui.Monitor { id: 1, name: "b", x: -1000.0, y: -500.0, width: 1000.0, height: 2000.0 })
+    let f = bloodvnc.ui.fit(ms, 300.0, 400.0)
+    assert f.scale == 0.1 && f.w == 300.0 && f.h == 200.0
+    assert f.left == -1000.0 && f.top == -500.0
+}

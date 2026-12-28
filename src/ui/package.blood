@@ -1,0 +1,12 @@
+/// The app window: connect, pair, pick a screen, share this computer.
+/// Holds no network or OS code. `State.out` lists what the user asked for; `Msg.Net` brings answers.
+Package {
+    name: "bloodvnc.ui"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

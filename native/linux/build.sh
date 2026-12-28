@@ -34,7 +34,7 @@ for p in "${pids[@]}"; do wait "$p"; done
 # Everything that isn't on every Linux machine is loaded at run time through generated stubs.
 undefined=$obj/undefined.txt
 nm -u "$obj"/*.o "$deps"/lib/lib{avcodec,avutil,swscale}.a 2>/dev/null | awk '{print $2}' | sort -u > "$undefined"
-for n in va va-drm drm xcb xcb-shm xcb-damage xcb-xfixes xcb-randr xcb-xtest xcb-xinput xkbcommon wayland-client systemd pipewire-0.3; do
+for n in va va-drm drm gbm xcb xcb-shm xcb-damage xcb-xfixes xcb-randr xcb-xtest xcb-xinput xkbcommon wayland-client systemd pipewire-0.3; do
   so=$("$cc" -print-file-name="lib$n.so"); id=${n//-/_}; id=${id%_0.3}
   soname=$(readelf -d "$so" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
   [ -n "$soname" ] || { echo "lib$n: development package missing" >&2; exit 1; }

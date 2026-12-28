@@ -145,8 +145,9 @@ static void find_spares(void) {
 }
 
 int32_t bv_x11_host_open(void) {
-  if (!bv_dl_xcb() || !bv_dl_xcb_shm() || !bv_dl_xcb_damage() || !bv_dl_xcb_xfixes() || !bv_dl_xcb_randr() || !bv_dl_xcb_xtest())
-    return bv_set_error(BV_E_UNSUPPORTED, "the XCB libraries aren't installed");
+  const char *lacks = !bv_dl_xcb() ? "libxcb" : !bv_dl_xcb_shm() ? "libxcb-shm" : !bv_dl_xcb_damage() ? "libxcb-damage"
+    : !bv_dl_xcb_xfixes() ? "libxcb-xfixes" : !bv_dl_xcb_randr() ? "libxcb-randr" : !bv_dl_xcb_xtest() ? "libxcb-xtest" : NULL;
+  if (lacks) return bv_set_error(BV_E_UNSUPPORTED, "%s isn't installed", lacks);
   if (dial(&in) < 0) return BV_E_FAIL;
   if (dial(&ses) < 0) { hang_up(&in); return BV_E_FAIL; }
   static const char *const need[] = { "XTEST", "DAMAGE", "XFIXES", "MIT-SHM", "RANDR" };

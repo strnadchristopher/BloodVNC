@@ -2,7 +2,7 @@
 Type=Application
 Name=BloodVNC
 Comment=See and control your other computers
-Exec=bloodvnc
+Exec=bloodvnc-window
 Icon=bloodvnc
 Categories=Network;RemoteAccess;
 Keywords=remote;desktop;screen;vnc;

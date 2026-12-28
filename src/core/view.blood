@@ -360,6 +360,11 @@ priv fn view_control(s: Seen, fd: std.os.Fd, window: u64, move rx: LinkRx) needs
                 }
             }
             MSG_STARTED | MSG_DENIED => {
+                if m.kind == MSG_STARTED {
+                    let r = std.bytes.Reader.new(m.body)
+                    let epoch = r.u32_le() ?? 0
+                    s.frames_in.with { mut a => if expect_epoch(mut a, epoch) { s.last.store(0, .Release); s.epoch.store(epoch.to_u64(), .Release) } }
+                }
                 let text = if m.kind == MSG_DENIED { m.body[0..] } else if m.body.len() > 4 { m.body[4..] } else { b"" }
                 if text.len() > 0 { try { std.sys.Stdio.write_err_bytes("host: ${clean_name(text)}\n")? } catch { _ => {} } }
                 if m.kind == MSG_DENIED { s.over.store(true, .Release); fail .Refused }

@@ -153,6 +153,13 @@ pub fn assembler() -> Assembler { Assembler { parts: [], epoch: 0, done: 0, show
 pub fn last_shown(a: Assembler) -> u64 { if a.shown.len() > 0 { a.shown[a.shown.len() - 1] } else { 0 } }
 pub fn current_epoch(a: Assembler) -> u32 { a.epoch }
 
+/// The host opened stream `epoch`. Knowing it before the first picture lets us ask for that picture if it gets lost.
+pub fn expect_epoch(mut a: Assembler, epoch: u32) -> bool {
+    if epoch <= a.epoch { return false }
+    a.epoch = epoch; a.done = 0; a.parts = []; a.shown = []
+    true
+}
+
 /// The decoder lost its state, so only a key frame will do.
 pub fn forget_shown(mut a: Assembler) { a.shown = [] }
 

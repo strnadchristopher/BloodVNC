@@ -5,6 +5,7 @@
  *   keys ID "hid hid ..."      presses USB HID keys together on monitor ID, then releases them
  *   text ID "string"           types it on monitor ID
  *   mouse ID X Y               at X,Y (0-65535): each button, a drag, wheel and fine scrolling, on monitor ID
+ *   wsinput ID                 the same plus keys, on hidden workspace ID
  *   cursor ID [seconds]        prints cursor updates */
 #include "bloodvnc.h"
 #include "bv_codec.h"
@@ -98,8 +99,8 @@ int main(int argc, char **argv) {
     if (*c == 't') for (char *p = argv[3]; *p && n < 256; p++) e[n++] = (bv_input){ .type = BV_IN_TEXT, .code = (uint8_t)*p };
     else { for (char *p = strtok(argv[3], " "); p && n < 255; p = strtok(NULL, " ")) e[n++] = (bv_input){ .type = BV_IN_KEY, .code = (uint32_t)strtoul(p, NULL, 0), .value = 1 }; }
     r = bv_hypr_host_input(s, e, n) < 0; usleep(100000); bv_input up = { .type = BV_IN_RELEASE_ALL }; bv_hypr_host_input(s, &up, 1); usleep(200000); bv_hypr_host_stream_stop(s);
-  } else if (!strcmp(c, "mouse") && argc > 4) {
-    uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3); int x = atoi(argv[3]), y = atoi(argv[4]); bv_frame f; bv_hypr_host_stream_next(s, 1000, &f, buf, sizeof buf);
+  } else if ((!strcmp(c, "mouse") && argc > 4) || (!strcmp(c, "wsinput") && argc > 2)) {
+    int ws = !strcmp(c, "wsinput"); uint64_t s = start(ws ? BV_TARGET_WORKSPACE : BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3); int x = ws ? 32768 : atoi(argv[3]), y = ws ? 32768 : atoi(argv[4]); bv_frame f; bv_hypr_host_stream_next(s, 1000, &f, buf, sizeof buf);
     /* With no mouse plugged in, apps only get a pointer once ours exists, and Hyprland first reports it at -1,-1. */
     bv_input near = { .type = BV_IN_MOVE, .x = x - 900, .y = y - 900 }; r = bv_hypr_host_input(s, &near, 1) < 0; usleep(300000);
     bv_input e[] = { { .type = BV_IN_MOVE, .x = x, .y = y },
@@ -110,6 +111,8 @@ int main(int argc, char **argv) {
       { .type = BV_IN_BUTTON, .code = 1, .x = x + 3000, .y = y + 3000 },
       { .type = BV_IN_SCROLL, .y = 120 }, { .type = BV_IN_SCROLL, .y = -120 }, { .type = BV_IN_SCROLL, .x = 120 }, { .type = BV_IN_SCROLL, .y = 30 } };
     for (size_t i = 0; i < sizeof e / sizeof *e; i++) { r |= bv_hypr_host_input(s, e + i, 1) < 0; usleep(60000); }
+    static const uint32_t hid[] = { 0x04, 0x1e, 0x28 }; /* a 1 enter */
+    for (size_t i = 0; ws && i < 6; i++) { bv_input k = { .type = BV_IN_KEY, .code = hid[i / 2], .value = !(i & 1) }; r |= bv_hypr_host_input(s, &k, 1) < 0; usleep(40000); }
     bv_hypr_host_stream_stop(s);
   } else if (!strcmp(c, "cursor") && argc > 2) {
     uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3), known = 0, end = bv_now() + (uint64_t)((argc > 3 ? atof(argv[3]) : 2) * 1e9); bv_cursor k;

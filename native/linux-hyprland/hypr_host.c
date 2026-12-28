@@ -180,7 +180,9 @@ typedef struct {
   atomic_int want_key, want_kbps, max_fps; int kbps;
   /* borrowed output */
   int guard_fd; pid_t guard; char undo[4096], home[64], focus[64]; int shown, px, py;
+  char woke[64]; uint64_t lost; /* a screen we turned on; when the monitor vanished */
   /* cursor */
+  atomic_int cagain; /* the monitor came back: open the pointer capture again */
   pthread_mutex_t cmu; conn cc; capture ccap; struct ext_image_copy_capture_cursor_session_v1 *cs; struct wl_buffer *cbuf; uint8_t *cpix; size_t ccap_len;
   uint32_t cw, ch, chw, chh; uint8_t *cimg; int cx, cy, chx, chy, cvis, cmoved; uint64_t cserial; double lw, lh; char cout[64];
   /* input, guarded by in.mu */
@@ -241,8 +243,9 @@ static int32_t borrow(stream *s, const char *ws, uint32_t w, uint32_t h, double 
    * someone has picked another since. Hyprland centres the pointer when an output goes, so that is put back too. */
   snprintf(s->undo, sizeof s->undo,
     "[[BATCH]]eval local a=hl.get_active_monitor() local ours=a and a.name==\"%s\" local w=hl.get_workspace(%s) local h=hl.get_monitor(%s) "
-    "if h and w and w.monitor and w.monitor.name==\"%s\" then hl.dispatch(hl.dsp.workspace.move({workspace=%s,monitor=%s})) "
-    "local v=h.active_workspace if %s and v and (v.windows==0 or v.id==bloodvnc_fill%d) then h:set_workspace(%s) end end "
+    "if h and w and w.monitor and w.monitor.name==\"%s\" then local v=h.active_workspace hl.dispatch(hl.dsp.workspace.move({workspace=%s,monitor=%s})) "
+    "if %s and v and (v.windows==0 or v.id==bloodvnc_fill%d) then h:set_workspace(%s) "
+    "elseif v then h:set_workspace(v.id>0 and tostring(v.id) or \"name:\"..v.name) end end " /* moving the workspace in use also shows it */
     "if ours then hl.dispatch(hl.dsp.focus({monitor=%s})) end "
     "local p=hl.get_cursor_pos() bloodvnc_x,bloodvnc_y=p.x,p.y if ours or p.x>=20000 then bloodvnc_x,bloodvnc_y=%d,%d end "
     ";output remove %s;eval hl.dispatch(hl.dsp.cursor.move({x=bloodvnc_x,y=bloodvnc_y}))",
@@ -262,9 +265,23 @@ fail:
   return bv_set_error(BV_E_FAIL, "Hyprland refused a temporary output");
 }
 
-static void wake_screen(const char *mon, const char *name) {
+static void wake_screen(stream *s, const char *mon, const char *name) {
   char q[160]; if (!js_get(mon, "dpmsStatus") || js_true(mon, "dpmsStatus")) return;
   free(ctl("eval hl.dispatch(hl.dsp.dpms({action=\"on\",monitor=%s}))", lua_q(name, q, sizeof q)));
+  snprintf(s->woke, sizeof s->woke, "%s", name);
+  char *mons = ctl("j/monitors"), *pos = ctl("j/cursorpos"); s->px = (int)js_num(pos, "x"); s->py = (int)js_num(pos, "y"); s->focus[0] = 0;
+  for (const char *m = js_first(mons); m; m = js_next(m)) if (js_true(m, "focused")) js_str(m, "name", s->focus, sizeof s->focus);
+  free(mons); free(pos);
+}
+/* Turns a screen we woke back off, unless someone has unlocked the computer or another stream shows it. */
+static void sleep_screen(stream *s) {
+  char q[160]; if (!s->woke[0]) return;
+  pthread_mutex_lock(&table); int busy = 0;
+  for (size_t i = 0; i < COUNT(slots); i++) if (slots[i] && slots[i] != s && !strcmp(slots[i]->out, s->woke)) { snprintf(slots[i]->woke, sizeof s->woke, "%s", s->woke); busy = 1; }
+  pthread_mutex_unlock(&table);
+  char *lock = ctl("j/locked");
+  if (!busy && js_true(lock, "locked")) free(ctl("eval hl.dispatch(hl.dsp.dpms({action=\"off\",monitor=%s}))", lua_q(s->woke, q, sizeof q)));
+  free(lock);
 }
 static const char *monitor_by(const char *mons, const char *name, int64_t id) {
   char n[64];
@@ -283,7 +300,7 @@ again:
     if (s->cfg.target_kind == BV_TARGET_MONITOR) m = monitor_by(mons, NULL, s->cfg.target_id);
     else for (m = js_first(mons); m && !js_true(m, "focused"); m = js_next(m)) {}
     if (!m) { bv_set_error(r, "that monitor is gone"); goto out; }
-    js_str(m, "name", s->out, sizeof s->out); wake_screen(m, s->out); r = 0; goto out;
+    js_str(m, "name", s->out, sizeof s->out); wake_screen(s, m, s->out); r = 0; goto out;
   }
   for (w = js_first(wss); w && (int64_t)js_num(w, "id") != s->cfg.target_id; w = js_next(w)) {}
   if (!w) { bv_set_error(r, "that workspace is gone"); goto out; }
@@ -303,7 +320,7 @@ again:
   }
   if (!m) { bv_set_error(r, "that workspace has no monitor"); goto out; }
   snprintf(s->home, sizeof s->home, "%s", home); if (!s->focus[0]) snprintf(s->focus, sizeof s->focus, "%s", home);
-  if (shows(m, s->ws) && !(s->cfg.flags & BV_STREAM_DETACHED)) { snprintf(s->out, sizeof s->out, "%s", home); wake_screen(m, home); r = 0; goto out; }
+  if (shows(m, s->ws) && !(s->cfg.flags & BV_STREAM_DETACHED)) { snprintf(s->out, sizeof s->out, "%s", home); wake_screen(s, m, home); r = 0; goto out; }
   uint32_t W = (uint32_t)js_num(m, "width"), H = (uint32_t)js_num(m, "height"); double sc = js_num(m, "scale"), fps = js_num(m, "refreshRate");
   if ((int)js_num(m, "transform") & 1) { uint32_t t = W; W = H; H = t; }
   if (s->cfg.width && s->cfg.height) { W = s->cfg.width; H = s->cfg.height; sc = 1; }
@@ -482,7 +499,23 @@ int32_t bv_hypr_host_stream_next(uint64_t id, uint32_t timeout_ms, bv_frame *inf
       if (bvc_enc_repeat(s->enc, (int64_t)s->frame_id, 1, &s->pend) == 0) { s->has_pend = 1; s->info.capture_ns = t; s->info.encode_ns = bv_now() - t; continue; }
     }
     if (s->stale && !s->undo[0] && (r = follow(s)) < 0) break;
-    if (s->cap.stopped) { r = bv_set_error(BV_E_GONE, "the monitor was turned off or removed"); break; }
+    if (s->cap.stopped || s->lost) { /* many monitors drop off for a moment as they wake, so give it time to come back */
+      if (!s->lost) s->lost = bv_now();
+      if (!s->undo[0] && bv_now() - s->lost < 5000000000ull) {
+        capture_close(s);
+        if (capture_open(s) == 0) {
+          s->lost = 0; s->want_key = 1; s->backoff = 0;
+          if (s->woke[0] && s->focus[0]) { /* dropping off moved the focus and pointer elsewhere */
+            char q[160]; free(ctl("eval hl.dispatch(hl.dsp.focus({monitor=%s})) hl.dispatch(hl.dsp.cursor.move({x=%d,y=%d}))", lua_q(s->focus, q, sizeof q), s->px, s->py)); s->focus[0] = 0;
+          }
+          pthread_mutex_lock(&in.mu); s->pout[0] = 0; pthread_mutex_unlock(&in.mu);
+          atomic_store(&s->cagain, 1); continue;
+        }
+        if (bv_now() >= end) break;
+        usleep(50000); continue;
+      }
+      r = bv_set_error(BV_E_GONE, "the monitor was turned off or removed"); break;
+    }
     if (s->cap.changed) {
       s->cap.changed = 0;
       if (buffers_alloc(s) < 0) { r = bv_set_error(BV_E_FAIL, "couldn't make a capture buffer"); break; }
@@ -551,7 +584,7 @@ int32_t bv_hypr_host_cursor(uint64_t id, uint32_t timeout_ms, uint64_t known, bv
   pthread_mutex_lock(&s->cmu);
   for (;;) {
     if (s->dead) { r = BV_E_GONE; break; }
-    if (s->cc.d && strcmp(s->cout, s->out)) cursor_close(s);
+    if ((atomic_exchange(&s->cagain, 0) || strcmp(s->cout, s->out)) && s->cc.d) cursor_close(s);
     if (!s->cc.d && (r = cursor_open(s)) < 0) { cursor_close(s); break; }
     capture *c = &s->ccap; size_t n = (size_t)s->chw * s->chh * 4;
     int fresh = s->cimg && s->cserial && s->cserial != known;
@@ -574,7 +607,7 @@ int32_t bv_hypr_host_cursor(uint64_t id, uint32_t timeout_ms, uint64_t known, bv
     if (conn_wait(&s->cc, s->wake, -1, left) < 0) { r = BV_E_GONE; break; }
     if (c->ready) { cursor_take(s); cap_disarm(c); }
     else if (c->failed) { cap_disarm(c); usleep(5000); }
-    else if (left <= 0) break;
+    if (left <= 0) break; /* also while captures keep failing, as they do once the monitor is gone */
   }
   pthread_mutex_unlock(&s->cmu); drop(s);
   return r;
@@ -672,7 +705,7 @@ static void stream_free(stream *s) {
   pthread_mutex_lock(&in.mu);
   if (in.c.d) { release_all(s); if (s->ptr) zwlr_virtual_pointer_v1_destroy(s->ptr); wl_display_flush(in.c.d); }
   pthread_mutex_unlock(&in.mu);
-  cursor_close(s); free(s->cimg); if (s->c.d) capture_close(s); give_back(s);
+  cursor_close(s); free(s->cimg); if (s->c.d) capture_close(s); give_back(s); sleep_screen(s);
   bvc_enc_close(s->enc); if (s->gbm) gbm_device_destroy(s->gbm); if (s->drm >= 0) close(s->drm);
   if (s->ev >= 0) close(s->ev);
   close(s->wake); pthread_mutex_lock(&table); slots[s->slot] = NULL; pthread_mutex_unlock(&table); free(s);

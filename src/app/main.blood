@@ -5,7 +5,12 @@ const USAGE: str = "
   bloodvnc host                         share this computer
   bloodvnc code                         make a two-minute pairing code for this computer
   bloodvnc pair ADDRESS CODE            pair with another computer
-  bloodvnc hosts                        list the computers this one is paired with
+  bloodvnc hosts [--json]               list the computers this one is paired with
+  bloodvnc save-host [--id ID] --name N --address A --port P --favorite 0|1
+  bloodvnc forget-host ID               remove a saved computer and its key
+  bloodvnc check ID [ID...]             see which saved computers answer
+  bloodvnc devices [--json]             list the devices that may connect to this computer
+  bloodvnc remove-device ID             end that device's access, also while it is connected
   bloodvnc list ADDRESS                 show its monitors and workspaces
   bloodvnc view ADDRESS [options]       open its screen
 
@@ -18,6 +23,8 @@ Options for view
   --full                                start full screen
   --stats                               print measurements every second
   --port N                              default 47820
+
+pair, list and view also take --id ID, from hosts --json, in place of ADDRESS and --port.
 "
 
 /// `code` is the exit status. The app window reads it, so keep the numbers in `explain` stable.
@@ -31,9 +38,53 @@ priv fn number(s: str) -> u32 fails { Problem } {
     n.to_u32()
 }
 
-priv fn options(args: [str]) -> bloodvnc.core.ViewOptions fails { Problem } {
-    let o = bloodvnc.core.ViewOptions { address: args[0].clone() }
-    let i: u64 = 1
+priv fn port_of(s: str) -> u16 fails { Problem } {
+    let n = number(s)?
+    if n == 0 || n > 65535 { fail Problem { text: "Not a port: $s" } }
+    n.to_u16()
+}
+
+/// Reads ADDRESS or `--id ID` after the command. Also returns how many words it took, the command included.
+priv fn whose(dir: str, args: [str]) -> (bloodvnc.core.ViewOptions, u64) needs { std.sys.Fs, std.sys.Clock, bloodvnc.core.Sodium } fails { Problem } {
+    if args.len() < 2 { fail Problem { text: "Which computer?" } }
+    if args[1] != "--id" { return (bloodvnc.core.ViewOptions { address: args[1].clone() }, 2) }
+    if args.len() < 3 || args[2] == "" { fail Problem { text: "Which computer?" } }
+    let saved = try { bloodvnc.core.machines(dir)? } catch { _ => fail Problem { text: "Couldn't read the saved computers" } }
+    let .Some(i) = bloodvnc.core.machine_at(saved, args[2], "", 0) else { fail Problem { text: "No saved computer has that id" } }
+    let m = saved[i]
+    (bloodvnc.core.ViewOptions { address: m.address.clone(), port: m.port, id: m.id.clone(), label: m.name.clone() }, 3)
+}
+
+/// Reads the rest of `save-host`.
+priv fn machine(args: [str]) -> bloodvnc.core.Machine fails { Problem } {
+    let m = bloodvnc.core.Machine { id: "", name: "", address: "" }
+    let i: u64 = 0
+    while i < args.len() {
+        if i + 1 >= args.len() { fail Problem { text: "Unknown option, or its value is missing: ${args[i]}" } }
+        let v = args[i + 1]
+        match args[i] {
+            "--id" => { if v == "" { fail Problem { text: "The id is empty" } }; m.id = v.clone() }
+            "--name" => { m.name = "${v.trim()}" }
+            "--address" => { m.address = v.clone() }
+            "--port" => { m.port = port_of(v)? }
+            "--favorite" => { m.favorite = v == "1" }
+            _ => fail Problem { text: "Unknown option: ${args[i]}" },
+        }
+        i += 2
+    }
+    let fine = m.address.len() > 0 && m.address.len() < 254 && m.address.byte(0) != '-'
+    for k in 0..m.address.len() {
+        let c = m.address.byte(k)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_') { fine = false }
+    }
+    if !fine { fail Problem { text: "Not an address: ${m.address}" } }
+    if m.name == "" { m.name = m.address.clone() }
+    if m.name.len() > 128 { m.name = m.name[0..std.text.floor_char_boundary(m.name, 128)].clone() }
+    m
+}
+
+priv fn options(mut o: bloodvnc.core.ViewOptions, args: [str]) fails { Problem } {
+    let i: u64 = 0
     while i < args.len() {
         let a = args[i]
         i += 1
@@ -52,7 +103,7 @@ priv fn options(args: [str]) -> bloodvnc.core.ViewOptions fails { Problem } {
             "--monitor" => { o.config.target_kind = 1; o.config.target_id = number(v)?.to_i64() }
             "--fps" => { o.config.max_fps = number(v)? }
             "--kbps" => { o.config.bitrate_kbps = number(v)? }
-            "--port" => { o.port = number(v)?.to_u16() }
+            "--port" => { o.port = port_of(v)? }
             "--size" => {
                 let parts = v.split("x")
                 if parts.len() != 2 { fail Problem { text: "Write the size as 1920x1080" } }
@@ -62,7 +113,6 @@ priv fn options(args: [str]) -> bloodvnc.core.ViewOptions fails { Problem } {
             _ => fail Problem { text: "Unknown option: $a" },
         }
     }
-    o
 }
 
 priv fn explain(e: bloodvnc.core.ViewError) -> Problem needs { bloodvnc.core.Native } {
@@ -84,37 +134,67 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
     let dir = try { bloodvnc.core.data_dir()? } catch { _ => fail Problem { text: "Couldn't open the BloodVNC data folder" } }
     match args[0] {
         "host" => {
-            let port: u16 = if args.len() == 3 && args[1] == "--port" { number(args[2])?.to_u16() } else { bloodvnc.core.PORT }
+            let port: u16 = if args.len() == 3 && args[1] == "--port" { port_of(args[2])? } else { bloodvnc.core.PORT }
             let led = args.len() == 2 && args[1] == "--led"
             if bloodvnc.core.Native.host_open() < 0 { fail Problem { text: "Can't share this screen: ${bloodvnc.core.native_error()}" } }
             defer bloodvnc.core.Native.host_close()
             let secret = try { bloodvnc.core.device_key(dir)? } catch { _ => fail Problem { text: "Couldn't read this device's key" } }
             let g = bloodvnc.core.gate_new()
             defer bloodvnc.core.gate_drop(move g)
-            try { bloodvnc.core.host_serve(g, dir, secret, std.sys.SocketAddr.unspecified(port), led)? } catch { _ => fail Problem { text: "Port $port is already in use" } }
+            try { bloodvnc.core.host_serve(g, dir, secret, std.sys.SocketAddr.unspecified(port), led)? } catch {
+                bloodvnc.core.HostEnd.PortBusy => fail Problem { text: "Port $port is already in use" },
+                bloodvnc.core.HostEnd.WindowGone => return,
+                bloodvnc.core.HostEnd.DesktopGone => fail Problem { text: "The desktop has ended, so sharing stopped", code: 18 },
+            }
         }
         "hosts" => {
-            let all_known = bloodvnc.core.known(dir, "hosts")
-            for i in 0..all_known.len() { say(all_known[all_known.len() - 1 - i].name) }
+            let json = args.len() > 1 && args[1] == "--json"
+            let saved = try { bloodvnc.core.machines(dir)? } catch { _ => fail Problem { text: "Couldn't read the saved computers" } }
+            for i in 0..saved.len() {
+                let m = saved[saved.len() - 1 - i]
+                if json { say(bloodvnc.core.machine_line(m, false)) } else if m.key.len() > 0 { say(m.address) }
+            }
+        }
+        "save-host" => {
+            let m = machine(args[1..])?
+            let id = try { bloodvnc.core.machine_save(dir, m)? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
+            match id { .Some(x) => say(x), .None => fail Problem { text: "No saved computer has that id" } }
+        }
+        "forget-host" => {
+            if args.len() != 2 || args[1] == "" { fail Problem { text: "Which computer?" } }
+            try { bloodvnc.core.machine_forget(dir, args[1])? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
+        }
+        "check" => try { bloodvnc.core.machines_check(dir, args[1..])? } catch { _ => fail Problem { text: "Couldn't read the saved computers" } }
+        "devices" => {
+            let failed = "Couldn't read the paired devices"
+            if args.len() > 1 && args[1] == "--json" { for line in try { bloodvnc.core.devices_json(dir)? } catch { _ => fail Problem { text: failed } } { say(line) } }
+            else { for d in try { bloodvnc.core.devices(dir)? } catch { _ => fail Problem { text: failed } } { say("${bloodvnc.core.hex(d.key)}  ${d.name}") } }
+        }
+        "remove-device" => {
+            let key = if args.len() == 2 && args[1].len() == 64 { bloodvnc.core.unhex(args[1]) } else { Option<Vec<u8>>.None }
+            let .Some(k) = key else { fail Problem { text: "Which device? See bloodvnc devices" } }
+            try { bloodvnc.core.device_remove(dir, k)? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
         }
         "code" => {
             let code = try { bloodvnc.core.pairing_open(dir)? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
             say(code)
         }
         "pair" | "list" => {
-            if args.len() < 2 { fail Problem { text: "Which computer?" } }
-            let from: u64 = if args[0] == "pair" { 2 } else { 1 }
-            if args.len() <= from { fail Problem { text: "The pairing code is missing" } }
-            let o = options([args[1].clone()])?
-            if args.len() == from + 3 && args[from + 1] == "--port" { o.port = number(args[from + 2])?.to_u16() }
-            if from == 2 { o.code = args[2].clone() }
+            let (o, used) = whose(dir, args)?
+            let pairing = args[0] == "pair"
+            if pairing {
+                if args.len() <= used { fail Problem { text: "The pairing code is missing" } }
+                o.code = args[used].clone()
+                used += 1
+            }
+            options(mut o, args[used..])?
             let j = try { bloodvnc.core.join(dir, o)? } catch { e => fail explain(e) }
-            if from == 2 { say("Paired") } else { say(bloodvnc.core.text_of(j.sessions)) }
+            if pairing { say("Paired") } else { say(bloodvnc.core.text_of(j.sessions)) }
             bloodvnc.core.leave(move j)
         }
         "view" => {
-            if args.len() < 2 { fail Problem { text: "Which computer?" } }
-            let o = options(args[1..])?
+            let (o, used) = whose(dir, args)?
+            options(mut o, args[used..])?
             try { bloodvnc.core.view_run(dir, o)? } catch { e => fail explain(e) }
         }
         // Started by the app window, which writes the menu to it.

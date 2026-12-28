@@ -1,0 +1,165 @@
+/// The computers a person saved, with the key each one proved when it was paired.
+namespace bloodvnc.core
+
+/// `key` is empty until the computer is paired. `last` is in Unix seconds, 0 for never.
+pub struct Machine { id: str, name: str, address: str, port: u16 = PORT, favorite: bool = false, last: u64 = 0, key: Vec<u8> = [] }
+
+/// One line of JSON. `stored` adds the key.
+pub fn machine_line(m: Machine, stored: bool) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("id", m.id)
+    w.field_str("name", m.name)
+    w.field_str("address", m.address)
+    w.field_u64("port", m.port.to_u64())
+    w.field_bool("favorite", m.favorite)
+    w.field_u64("last", m.last)
+    if stored { w.field_str("key", hex(m.key)) } else { w.field_bool("paired", m.key.len() > 0) }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+pub fn machine_of(line: str) -> Option<Machine> {
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(line))
+        let port = c.i64_or("port", 0)?
+        let last = c.i64_or("last", 0)?
+        let m = Machine {
+            id: c.str_or("id", "")?, name: c.str_or("name", "")?, address: c.str_or("address", "")?
+            port: if port > 0 && port < 65536 { port.to_u16() } else { PORT }
+            favorite: c.bool_or("favorite", false)?, last: if last > 0 { last.to_u64() } else { 0 }
+            key: unhex(c.str_or("key", "")?) ?? []
+        }
+        if m.id == "" || m.address == "" { .None } else { .Some(m) }
+    } catch { _ => .None }
+}
+
+priv fn new_id() -> str needs { Sodium } { hex(random_bytes(8)) }
+
+/// The list as stored. Up to v0.0.5 a file named `hosts` held a key and an address per line, and no port.
+/// It stays where it is, for anyone who goes back.
+priv fn load(dir: str) -> Vec<Machine> needs { std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let out: Vec<Machine> = []
+    if !std.sys.Fs.exists("$dir/machines")? {
+        for k in known_in(whole_file("$dir/hosts")?) { out.push(Machine { id: new_id(), name: k.name.clone(), address: k.name.clone(), key: k.key.clone() }) }
+        return out
+    }
+    for line in whole_file("$dir/machines")?.split("\n") { if machine_of(line) is .Some(m) { out.push(m) } }
+    out
+}
+
+priv fn store(dir: str, items: [Machine]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    for m in items { b.push_str(machine_line(m, true)); b.push_byte(10) }
+    put_file("$dir/machines", b)?
+}
+
+/// Every saved computer, the oldest first.
+pub fn machines(dir: str) -> Vec<Machine> needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$dir/machines")? { return load(dir)? }
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    // Stored at once, because the ids must stay the same from now on.
+    let items = load(dir)?
+    store(dir, items)?
+    items
+}
+
+/// Finds an entry by its id, or without one by address and port.
+pub fn machine_at(items: [Machine], id: str, address: str, port: u16) -> Option<u64> {
+    for i in 0..items.len() {
+        let m = items[i]
+        if if id != "" { m.id == id } else { m.address == address && m.port == port } { return .Some(i) }
+    }
+    .None
+}
+
+/// Adds or changes an entry and returns its id. `None` when `want.id` isn't in the list.
+/// The key stays through a change of address: a computer that moved is still the same one.
+pub fn machine_save(dir: str, want: Machine) -> Option<str> needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let items = load(dir)?
+    let id = want.id.clone()
+    match machine_at(items, want.id, want.address, want.port) {
+        .Some(i) => {
+            id = items[i].id.clone()
+            items[i].name = want.name.clone()
+            items[i].address = want.address.clone()
+            items[i].port = want.port
+            items[i].favorite = want.favorite
+        }
+        .None => {
+            if id != "" { return .None }
+            id = new_id()
+            items.push(Machine { id: id.clone(), name: want.name.clone(), address: want.address.clone(), port: want.port, favorite: want.favorite })
+        }
+    }
+    store(dir, items)?
+    .Some(id)
+}
+
+/// Removes an entry and its key, also from the list v0.0.5 reads.
+pub fn machine_forget(dir: str, id: str) needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let items = load(dir)?
+    let .Some(i) = machine_at(items, id, "", 0) else { return }
+    if id == "" { return }
+    let key = items[i].key.clone()
+    items.retain { m => m.id != id }
+    store(dir, items)?
+    let shared = false
+    for m in items { if m.key == key { shared = true } }
+    if key.len() == 0 || shared || !std.sys.Fs.exists("$dir/hosts")? { return }
+    let old = known_in(whole_file("$dir/hosts")?)
+    old.retain { k => k.key != key }
+    put_known("$dir/hosts", old)?
+}
+
+/// Stores the key a computer proved while pairing. An entry keeps its name and favourite.
+pub fn machine_paired(dir: str, id: str, address: str, port: u16, key: [u8]) needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let items = load(dir)?
+    let at = match machine_at(items, id, address, port) {
+        .Some(i) => i,
+        .None => { items.push(Machine { id: new_id(), name: address.clone(), address: address.clone(), port }); items.len() - 1 }
+    }
+    items[at].key = std.slice.to_vec(key)
+    items[at].last = unix_now()
+    store(dir, items)?
+}
+
+/// Notes that a connection to this entry worked just now.
+pub fn machine_seen(dir: str, id: str) needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let items = load(dir)?
+    let .Some(i) = machine_at(items, id, "", 0) else { return }
+    items[i].last = unix_now()
+    store(dir, items)?
+}
+
+/// Asks every one of these computers at once whether it answers, and prints each answer as it comes.
+/// It only opens and closes a connection, which a host doesn't count or show.
+pub fn machines_check(dir: str, ids: [str]) needs { std.sys.Stdio, std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium } fails { std.sys.IoError } {
+    let items = machines(dir)?
+    let n = ids.len()
+    if n == 0 { return }
+    std.tasks.for_n_unordered(n, n) { i =>
+        let on = match machine_at(items, ids[i], "", 0) { .Some(k) => ids[i] != "" && answers(items[k].address, items[k].port), .None => false }
+        try { std.sys.Stdio.write_out("${ids[i]} ${if on { "on" } else { "off" }}\n")? } catch { _ => {} }
+    }
+}
+
+priv fn answers(address: str, port: u16) -> bool needs { std.sys.Dns, std.sys.Net, std.tasks.Tasks } {
+    try {
+        with_timeout(std.time.millis(1900)) {
+            let at = locate(address, port)?
+            let fd = try { std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 1, nsec: 900_000_000 }))? } catch { _ => fail ViewError.Unreachable }
+            shut(move fd)
+            true
+        }
+    } catch { _ => false }
+}

@@ -29,7 +29,8 @@ const PER_HOST: u64 = 20
 
 priv struct Failure { ip: Vec<u8>, at: u64 }
 
-/// Failed handshakes and pairings in the last minute.
+/// Failed pairings in the last minute. Only a code can be guessed, so nothing else is counted:
+/// a device that is already paired must get in whatever strangers do.
 pub struct FailureLog { priv items: Vec<Failure> }
 
 pub fn failure_log() -> FailureLog { FailureLog { items: [] } }
@@ -44,4 +45,33 @@ pub fn may_try(mut log: FailureLog, ip: [u8], now: u64) -> bool {
 pub fn note_failure(mut log: FailureLog, ip: [u8], now: u64) {
     // Blocked callers never get this far, so the log stays short.
     if log.items.len() < PER_HOST * 2 { log.items.push(Failure { ip: std.slice.to_vec(ip), at: now }) }
+}
+
+/// Takes back the latest failure of an address, whose pairing turned out right.
+pub fn forgive(mut log: FailureLog, ip: [u8]) {
+    let last: Option<u64> = .None
+    for i in 0..log.items.len() { if log.items[i].ip == ip { last = .Some(i) } }
+    if last is .Some(i) { try { let _ = log.items.remove(i)? } catch { _ => {} } }
+}
+
+/// Connections that haven't shown a known key yet.
+const DOOR: u64 = 16
+/// How long each of them may stay once the door is full.
+const DOOR_STAY_NS: u64 = 500_000_000
+
+pub struct Caller { id: u64, ip: Vec<u8>, at: u64 }
+
+/// Who must leave a full door to let the next one in: the oldest caller from the address with the most of them.
+/// `None` while that one is still new, so a crowd can't push out a device before it has spoken.
+pub fn door_pick(callers: [Caller], now: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for i in 0..callers.len() {
+        let same: u64 = 0
+        for c in callers { if c.ip == callers[i].ip { same += 1 } }
+        if same > most { most = same; best = .Some(i) }
+    }
+    let .Some(i) = best else { return .None }
+    if now - std.num.min(now, callers[i].at) < DOOR_STAY_NS { return .None }
+    .Some(i)
 }

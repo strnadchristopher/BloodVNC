@@ -1,4 +1,4 @@
-/// This device's key, the devices allowed to connect, and the hosts it knows.
+/// This device's key, and the devices allowed to connect.
 namespace bloodvnc.core
 
 pub struct Known { key: Vec<u8>, name: str }
@@ -33,24 +33,45 @@ pub fn data_dir() -> str needs { Native, std.sys.Env } fails { std.sys.IoError }
     std.bytes.Bytes.from_vec(move b).into_str_lossy()
 }
 
-/// Loads this device's secret key, making it on first use.
-pub fn device_key(dir: str) -> Vec<u8> needs { std.sys.Fs, Sodium } fails { std.sys.IoError } {
-    let path = "$dir/device.key"
-    if std.sys.Fs.exists(path)? {
-        let k = std.sys.Fs.read(path)?
-        if k.len() == KEY_LEN { return k }
-        fail std.sys.IoError { kind: .Invalid, path }
+/// Only one process changes these files at a time. The window, the host and a viewer all do.
+priv fn hold(dir: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.lock_path_within("$dir/lock", std.time.seconds(5))?
+}
+
+/// Replaces a file in one step. Only this user may read it.
+priv fn put_file(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$path.new", .ReadWriteCreateTrunc)?
+    {
+        errdefer std.sys.Fs.close_quiet(move fd)
+        // Windows has no such modes. Its folder is private already.
+        try { std.sys.set_file_mode(fd, 0o600)? } catch { _ => {} }
+        std.sys.Fs.write_all(fd, data)?
     }
-    let k = random_bytes(KEY_LEN)
-    std.sys.Fs.write("$path.new", k.clone())?
+    std.sys.Fs.close(move fd)?
     std.sys.Fs.rename("$path.new", path)?
+}
+
+/// The whole file, or nothing when there is none. Other trouble fails, so an update can't wipe a list it couldn't read.
+priv fn whole_file(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    try { std.sys.Fs.read_text(path)? } catch { std.Malformed { .. } => fail std.sys.IoError { kind: .Invalid, path: path.clone() }, _ => ? }
+}
+
+/// Loads this device's secret key, making it on first use.
+pub fn device_key(dir: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let path = "$dir/device.key"
+    if !std.sys.Fs.exists(path)? {
+        let lock = hold(dir)?
+        defer std.sys.Fs.Lock.release(move lock)
+        if !std.sys.Fs.exists(path)? { put_file(path, random_bytes(KEY_LEN))? }
+    }
+    let k = std.sys.Fs.read(path)?
+    if k.len() != KEY_LEN { fail std.sys.IoError { kind: .Invalid, path } }
     k
 }
 
-/// Reads `devices` (who may connect here) or `hosts` (hosts this device paired with).
-pub fn known(dir: str, file: str) -> Vec<Known> needs { std.sys.Fs } {
+priv fn known_in(text: str) -> Vec<Known> {
     let out: Vec<Known> = []
-    let text = try { std.sys.Fs.read_text("$dir/$file")? } catch { _ => return out }
     for line in text.split("\n") {
         if line.len() < 66 { continue }
         let .Some(key) = unhex(line[0..64]) else { continue }
@@ -59,7 +80,17 @@ pub fn known(dir: str, file: str) -> Vec<Known> needs { std.sys.Fs } {
     out
 }
 
-priv fn save(dir: str, file: str, items: [Known]) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// The devices that may connect here.
+pub fn devices(dir: str) -> Vec<Known> needs { std.sys.Fs } fails { std.sys.IoError } { known_in(whole_file("$dir/devices")?) }
+
+/// Whether a device may connect. No, if that can't be found out.
+pub fn is_device(dir: str, key: [u8]) -> bool needs { std.sys.Fs } {
+    let all_known = try { devices(dir)? } catch { _ => return false }
+    for k in all_known { if k.key == key { return true } }
+    false
+}
+
+priv fn put_known(path: str, items: [Known]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let b = std.bytes.Bytes.new()
     for k in items {
         b.push_str(hex(k.key))
@@ -67,26 +98,60 @@ priv fn save(dir: str, file: str, items: [Known]) needs { std.sys.Fs } fails { s
         b.push_str(k.name)
         b.push_byte(10)
     }
-    std.sys.Fs.write("$dir/$file.new", b.into_vec())?
-    std.sys.Fs.rename("$dir/$file.new", "$dir/$file")?
+    put_file(path, b)?
 }
 
-pub fn remember(dir: str, file: str, key: [u8], name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let items = known(dir, file)
-    items.retain { k => k.key != key && (file == "devices" || k.name != name) }
-    items.push(Known { key: std.slice.to_vec(key), name: name.clone() })
-    save(dir, file, items)?
-}
-
-pub fn forget(dir: str, file: str, key: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let items = known(dir, file)
+pub fn device_add(dir: str, key: [u8], name: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let items = devices(dir)?
     items.retain { k => k.key != key }
-    save(dir, file, items)?
+    items.push(Known { key: std.slice.to_vec(key), name: name.clone() })
+    put_known("$dir/devices", items)?
 }
 
-pub fn is_known(dir: str, file: str, key: [u8]) -> bool needs { std.sys.Fs } {
-    for k in known(dir, file) { if k.key == key { return true } }
-    false
+/// Takes a device off the list. A running host notices and ends its session.
+pub fn device_remove(dir: str, key: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let items = devices(dir)?
+    items.retain { k => k.key != key }
+    put_known("$dir/devices", items)?
+    let seen = known_in(whole_file("$dir/devices.last")?)
+    seen.retain { k => k.key != key }
+    put_known("$dir/devices.last", seen)?
 }
+
+/// Notes that a device connected just now. `devices` keeps its old form, which v0.0.5 also reads.
+pub fn device_seen(dir: str, key: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    let seen = known_in(whole_file("$dir/devices.last")?)
+    seen.retain { k => k.key != key }
+    seen.push(Known { key: std.slice.to_vec(key), name: "${unix_now()}" })
+    put_known("$dir/devices.last", seen)?
+}
+
+/// One JSON object per device, the newest first.
+pub fn devices_json(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seen = known_in(whole_file("$dir/devices.last")?)
+    let out: Vec<str> = []
+    let items = devices(dir)?
+    for i in 0..items.len() {
+        let d = items[items.len() - 1 - i]
+        let last: u64 = 0
+        for k in seen { if k.key == d.key { last = try { std.num.parse_u64(k.name)? } catch { _ => 0 } } }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("id", hex(d.key))
+        w.field_str("name", d.name)
+        w.field_u64("last", last)
+        w.end_object()
+        out.push(std.json.Writer.finish(move w))
+    }
+    out
+}
+
+pub fn unix_now() -> u64 needs { std.sys.Clock } { std.num.max(std.time.wall_ns(), 0).to_u64() / 1_000_000_000 }
 
 pub fn text_of(data: [u8]) -> str { std.bytes.Bytes.from_vec(std.slice.to_vec(data)).into_str_lossy() }

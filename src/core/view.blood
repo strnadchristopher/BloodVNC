@@ -6,6 +6,10 @@ pub enum ViewError { Unreachable, HostChanged, NotPaired, WrongCode, Busy, Lost,
 
 pub struct ViewOptions {
     address: str
+    /// The saved entry this is about. Without one, address and port find it.
+    id: str = ""
+    /// What the window calls that computer. Empty means its address.
+    label: str = ""
     port: u16 = PORT
     /// A pairing code, for the first connection.
     code: str = ""
@@ -88,14 +92,17 @@ pub fn leave(move j: Joined) needs { std.sys.Net, Sodium } {
     shut(move fd)
 }
 
-priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened, u32, Vec<u8>) needs { std.sys.Net, std.sys.Fs, Sodium } fails { ViewError } {
+priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened, u32, Vec<u8>) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, Sodium } fails { ViewError } {
     let l = try { link_open(fd, true, secret)? } catch { _ => fail .Lost }
     let own = same_bytes(l.peer, public_key(secret))
     let trusted = own
-    for k in known(dir, "hosts") {
-        if k.name == o.address {
-            if k.key == l.peer { trusted = true } else if o.code == "" { fail .HostChanged }
-        }
+    let saved = try { machines(dir)? } catch { _ => fail .Lost }
+    let entry = machine_at(saved, o.id, o.address, o.port)
+    if entry is .Some(i) {
+        if same_bytes(saved[i].key, l.peer) { trusted = true } else if saved[i].key.len() > 0 && !own && o.code == "" { fail .HostChanged }
+    } else {
+        // Up to v0.0.5 the port wasn't saved. The key still proves it is the computer paired at this address.
+        for m in saved { if m.address == o.address && same_bytes(m.key, l.peer) { trusted = true } }
     }
     try {
         if o.code != "" {
@@ -110,13 +117,14 @@ priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened,
             link_send(fd, mut l.tx, MSG_PAIR_TAG, mine)?
             let proof = link_recv(fd, mut l.rx, RECORD_SMALL)?
             if proof.kind != MSG_PAIR_TAG || !same_bytes(proof.body, tags.host) { fail LinkError.Refused }
-            try { remember(dir, "hosts", l.peer, o.address)? } catch { _ => fail LinkError.Protocol }
+            try { machine_paired(dir, o.id, o.address, o.port, l.peer)? } catch { _ => fail LinkError.Protocol }
         } else if !trusted { fail LinkError.BadPeer }
         link_send(fd, mut l.tx, MSG_HELLO, std.bytes.of_str(o.name))?
         let m = link_recv(fd, mut l.rx, 1024 * 1024)?
         if m.kind != MSG_WELCOME || m.body.len() < 4 { fail LinkError.BadPeer }
         let r = std.bytes.Reader.new(m.body)
         let session = r.u32_le() ?? 0
+        if o.code == "" { if entry is .Some(i) { try { machine_seen(dir, saved[i].id)? } catch { _ => {} } } }
         (move l, session, std.slice.to_vec(m.body[4..]))
     } catch {
         LinkError.Refused => fail .WrongCode,
@@ -125,6 +133,8 @@ priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened,
     }
 }
 
+priv fn shown_name(o: ViewOptions) -> str { if o.label == "" { o.address.clone() } else { o.label.clone() } }
+
 /// Shows the remote screen until the window closes. Call it on the main thread.
 pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let cfg = o.config
@@ -132,7 +142,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
     let first = join(dir, o)?
     let handle = [0u64]
     let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: VIEW_GRAB_KEYS | (if o.fullscreen { VIEW_FULLSCREEN } else { 0 }) }
-    if Native.view_open(shape, std.bytes.of_str("${o.address} - BloodVNC"), mut handle) < 0 { leave(move first); fail .Window }
+    if Native.view_open(shape, std.bytes.of_str("${shown_name(o)} - BloodVNC"), mut handle) < 0 { leave(move first); fail .Window }
     let window = handle[0]
     defer { let _ = Native.view_close(window) }
     let flags = shape.flags
@@ -148,7 +158,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
     again.hurry = true
     let wait: u64 = 300
     loop {
-        let _ = Native.view_title(window, std.bytes.of_str("Reconnecting to ${o.address} - BloodVNC"))
+        let _ = Native.view_title(window, std.bytes.of_str("Reconnecting to ${shown_name(o)} - BloodVNC"))
         if closed_while_waiting(window, wait, mut flags, mut bar) { return }
         wait = std.num.min(wait * 2, 3_000)
         let next = try { join(dir, again)? } catch {
@@ -156,7 +166,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
             ViewError.NotPaired => fail .NotPaired,
             _ => continue,
         }
-        let _ = Native.view_title(window, std.bytes.of_str("${o.address} - BloodVNC"))
+        let _ = Native.view_title(window, std.bytes.of_str("${shown_name(o)} - BloodVNC"))
         wait = 300
         if view_session(move next, dir, report, o, window, mut cfg, mut flags, mut bar)? { return }
     }
@@ -306,7 +316,7 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
                     .Capture => { let _ = Native.view_set(window, flags | VIEW_CAPTURE) }
                     .None => {}
                 }
-                if e.kind == 8 { title(window, o.address, bar) }
+                if e.kind == 8 { title(window, shown_name(o), bar) }
                 match e.kind {
                     1 => if e.in_kind != 7 || relative {
                         queue_input(mut out, Input { kind: e.in_kind, code: e.in_code, x: e.in_x, y: e.in_y, value: e.in_value, flags: e.in_flags })

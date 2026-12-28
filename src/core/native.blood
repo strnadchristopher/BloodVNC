@@ -68,6 +68,7 @@ pub const VIEW_GRAB_KEYS: u32 = 2
 pub const VIEW_CAPTURE: u32 = 8
 pub const FEATURE_RELATIVE: u32 = 1
 pub const E_AGAIN: i32 = -7
+pub const E_GONE: i32 = -5
 
 pub fn native_error() -> str needs { Native } {
     let b = zeros(512)

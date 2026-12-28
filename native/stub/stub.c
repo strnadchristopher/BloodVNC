@@ -20,6 +20,9 @@ int32_t bv_last_error(uint8_t *b, size_t cap) { return text("stub", b, cap); }
 int32_t bv_host_open(void) { return 0; }
 void bv_host_close(void) { fprintf(stderr, "stub host: keys %llu\n", (unsigned long long)keys); }
 int32_t bv_host_sessions(uint8_t *b, size_t cap) {
+  const char *gone = getenv("BV_STUB_GONE"); /* the desktop has ended once this file exists */
+  FILE *f = gone ? fopen(gone, "r") : 0;
+  if (f) { fclose(f); return BV_E_GONE; }
   return text("{\"backend\":\"stub\",\"state\":\"ready\",\"monitors\":[{\"id\":0,\"name\":\"STUB-1\",\"x\":0,\"y\":0,\"width\":640,\"height\":360,\"scale\":1.0,\"transform\":0,\"refresh\":60,\"primary\":true}],\"workspaces\":[]}", b, cap);
 }
 int32_t bv_host_sessions_wait(uint32_t ms) { nap(ms); return 0; }

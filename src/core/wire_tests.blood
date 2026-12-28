@@ -247,3 +247,29 @@ test "an impossible frame number doesn't make later pictures old" {
     assert take_frame(mut a) is .Some(_)
     assert last_shown(a) == 2
 }
+
+test "a pairing that turned out right is no longer counted" {
+    let log = failure_log()
+    let a = v4(10, 0, 0, 1)
+    note_failure(mut log, a, 1000)
+    note_failure(mut log, v4(10, 0, 0, 2), 1000)
+    forgive(mut log, a)
+    assert log.items.len() == 1 && log.items[0].ip == v4(10, 0, 0, 2)
+}
+
+test "a full door lets go of the oldest caller from the busiest address, but not at once" {
+    let c: Vec<Caller> = [Caller { id: 1, ip: v4(10, 0, 0, 9), at: 0 }]
+    for i in 0..5 { c.push(Caller { id: 2 + i, ip: v4(10, 0, 0, 1), at: 1000 + i }) }
+    assert door_pick(c, 2000) is .None
+    assert door_pick(c, 1_000_000_000) == .Some(1)
+    let none: Vec<Caller> = []
+    assert door_pick(none, 5) is .None
+}
+
+test "a saved computer survives its line, odd names included" {
+    let m = Machine { id: "ab12", name: "Robin's \"big\" PC \\ é", address: "den.local", port: 47999, favorite: true, last: 1766900000, key: [1, 2, 255] }
+    let .Some(b) = machine_of(machine_line(m, true)) else { assert false; return }
+    assert b.id == m.id && b.name == m.name && b.address == m.address && b.port == m.port && b.favorite && b.last == m.last && b.key == m.key
+    assert !std.text.contains(machine_line(m, false), "0102ff")
+    assert machine_of("{}") is .None && machine_of("junk") is .None
+}

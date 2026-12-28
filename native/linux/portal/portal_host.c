@@ -59,7 +59,7 @@ static void poke(void) { uint64_t v = 1; if (wake >= 0 && write(wake, &v, 8) < 0
 static void set_state(int s) { pthread_mutex_lock(&lock); state = s; version++; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&lock); }
 
 /* ---- asking the portal ---- */
-typedef struct { int done; uint32_t code; char session[256], token[512]; monitor m[MAX_MON]; int n; } answer;
+typedef struct { int done; uint32_t code, devices; char session[256], token[512]; monitor m[MAX_MON]; int n; } answer;
 
 static int token_file(char *p, size_t n) {
   char d[4096]; int k = bv_shell_data_dir((uint8_t *)d, sizeof d - 1);
@@ -105,6 +105,7 @@ static int on_response(sd_bus_message *m, void *user, sd_bus_error *e) {
     sd_bus_message_read(m, "s", &k);
     if (!strcmp(k, "session_handle") && sd_bus_message_read(m, "v", "s", &v) >= 0) snprintf(a->session, sizeof a->session, "%s", v);
     else if (!strcmp(k, "restore_token") && sd_bus_message_read(m, "v", "s", &v) >= 0) snprintf(a->token, sizeof a->token, "%s", v);
+    else if (!strcmp(k, "devices")) sd_bus_message_read(m, "v", "u", &a->devices);
     else if (!strcmp(k, "streams")) { sd_bus_message_enter_container(m, 'v', "a(ua{sv})"); read_streams(m, a); sd_bus_message_exit_container(m); }
     else sd_bus_message_skip(m, "v");
     sd_bus_message_exit_container(m);
@@ -127,7 +128,7 @@ static int turn(int ms) {
 /* Sends one portal request and waits for its answer. `what`: 'c' create, 'd' devices, 's' sources, 'g' start. */
 static int request(char what, const char *restore, answer *a) {
   char tok[40], path[300], me[128]; const char *u = NULL; sd_bus_message *m = NULL, *back = NULL; sd_bus_slot *slot = NULL; sd_bus_error err = SD_BUS_ERROR_NULL;
-  *a = (answer){ 0 }; snprintf(tok, sizeof tok, "bloodvnc%u", ++serial_no);
+  *a = (answer){ .devices = 3 }; snprintf(tok, sizeof tok, "bloodvnc%u", ++serial_no);
   pthread_mutex_lock(&bus_lock);
   sd_bus_get_unique_name(bus, &u); snprintf(me, sizeof me, "%s", u ? u + 1 : ""); for (char *c = me; *c; c++) if (*c == '.') *c = '_';
   snprintf(path, sizeof path, PATH "/request/%s/%s", me, tok);
@@ -174,6 +175,7 @@ static int pw_up(int fd) {
   return core ? 0 : -1;
 }
 
+static uint32_t allowed = 3; /* 1 keyboard, 2 pointer */
 /* One round: ask, share until it ends. */
 static void share(void) {
   static answer a; char tok[512]; sd_bus_slot *slot = NULL; sd_bus_message *back = NULL; int fd = -1;
@@ -185,7 +187,10 @@ static void share(void) {
     if ((r = request('d', tok, &a)) == 0 && (r = request('s', "", &a)) == 0) r = request('g', "", &a);
   }
   if (r == 0 && a.n) {
-    if (*a.token) save_token(a.token);
+    /* GNOME leaves "Allow Remote Interaction" off. Don't keep that answer, or it would never ask again. */
+    char p[4200]; allowed = a.devices & 3;
+    if (allowed == 3) { if (*a.token) save_token(a.token); }
+    else { if (token_file(p, sizeof p) >= 0) unlink(p); fputs("Sharing the picture only. To allow mouse and keyboard, share again and switch on \"Allow Remote Interaction\" when asked.\n", stderr); }
     pthread_mutex_lock(&bus_lock);
     r = sd_bus_call_method(bus, DEST, PATH, CAST, "OpenPipeWireRemote", NULL, &back, "oa{sv}", session, 0);
     if (r >= 0 && (r = sd_bus_message_read(back, "h", &fd)) >= 0) fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
@@ -235,7 +240,7 @@ void bv_portal_host_close(void) {
 int32_t bv_portal_host_sessions(uint8_t *buf, size_t cap) {
   char s[4096]; int k;
   pthread_mutex_lock(&lock);
-  k = snprintf(s, sizeof s, "{\"backend\":\"wayland\",\"state\":\"%s\",\"monitors\":[", state == READY ? "active" : "asleep");
+  k = snprintf(s, sizeof s, "{\"backend\":\"wayland\",\"state\":\"%s\",\"input\":%s,\"monitors\":[", state == READY ? "active" : "asleep", state == READY && allowed != 3 ? "false" : "true");
   for (int i = 0; i < nmon; i++)
     k += snprintf(s + k, sizeof s - (size_t)k, "%s{\"id\":%d,\"name\":\"Screen %d\",\"x\":%d,\"y\":%d,\"width\":%d,\"height\":%d,\"scale\":1,\"transform\":0,\"refresh\":60,\"primary\":%s}",
                   i ? "," : "", i + 1, i + 1, mon[i].x, mon[i].y, mon[i].w, mon[i].h, i ? "false" : "true");
@@ -534,6 +539,7 @@ int32_t bv_portal_host_input(uint64_t id, const bv_input *ev, size_t n) {
   monitor m; int have = 0;
   if (id) { stream *s = hold(id); if (!s) return BV_E_GONE; m = s->m; if (m.w <= 0) { m.w = s->w; m.h = s->h; } have = 1; release(s); }
   if (!bus) return BV_E_GONE;
+  if (allowed != 3) return bv_set_error(BV_E_PERMISSION, "mouse and keyboard weren't allowed on that computer");
   pthread_mutex_lock(&bus_lock);
   for (size_t i = 0; i < n; i++) {
     const bv_input *e = &ev[i];

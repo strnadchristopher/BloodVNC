@@ -13,7 +13,7 @@ static int fail(const char *what) { uint8_t e[256]; int n = bv_last_error(e, siz
 /* SDL is built without its renderer, so a window needs GL to appear on Wayland. */
 static void show(SDL_Window *w, float g) {
   static void (*color)(float, float, float, float), (*clear)(unsigned);
-  if (!color) { SDL_GL_CreateContext(w); color = (void *)SDL_GL_GetProcAddress("glClearColor"); clear = (void *)SDL_GL_GetProcAddress("glClear"); }
+  if (!color) { if (!SDL_GL_CreateContext(w)) printf("no GL: %s\n", SDL_GetError()); color = (void *)SDL_GL_GetProcAddress("glClearColor"); clear = (void *)SDL_GL_GetProcAddress("glClear"); }
   if (color) { color(g, 0.4f, 0.5f, 1); clear(0x4000); SDL_GL_SwapWindow(w); }
 }
 static uint64_t v; static double sx, sy; static int abs_moves, rel_moves, pos_buttons, free_buttons, released, on, why, letter, hot, up;
@@ -38,7 +38,7 @@ static void chord(int k) { static const int m[] = { 0xe0, 0xe2, 0xe1 }; for (int
 static void look(int dx, int dy, int n) { for (int i = 0; i < n; i++) act((bv_input){ .type = BV_IN_REL_MOVE, .x = dx * 65536, .y = dy * 65536 }); drain(200); }
 static int grab(void) { zero(); int r = bv_view_set(v, BV_VIEW_GRAB_KEYS | BV_VIEW_CAPTURE); drain(300); return r; }
 static int other(void) { /* a second program that comes to the front for a moment */
-  SDL_Window *o; if (!SDL_Init(SDL_INIT_VIDEO) || !(o = SDL_CreateWindow("other", 300, 200, SDL_WINDOW_OPENGL))) return 1;
+  SDL_Window *o = NULL; if (!SDL_Init(SDL_INIT_VIDEO) || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2) || !(o = SDL_CreateWindow("other", 300, 200, SDL_WINDOW_OPENGL))) return 1;
   for (int i = 0; i < 15; i++) { show(o, 0.6f); if (!i) SDL_RaiseWindow(o); SDL_Event e; while (SDL_PollEvent(&e)) {} SDL_Delay(100); }
   return 0;
 }

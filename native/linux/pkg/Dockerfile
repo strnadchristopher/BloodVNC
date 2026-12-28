@@ -12,6 +12,6 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
     libdbus-1-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libvulkan-dev libxkbcommon-x11-dev libxcb-cursor-dev libxcb-icccm4-dev libxcb-xkb-dev >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/llvm-19/bin:$PATH CC=clang HOME=/work
-RUN curl -fsSL --retry 5 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/w.zip \
+RUN curl -fsSL --max-time 120 --retry 5 --retry-all-errors https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/w.zip \
     && echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  /tmp/w.zip" | sha256sum -c --quiet \
     && unzip -qo /tmp/w.zip 'include/*' lib/libwgpu_native.a -d /usr/local && chmod -R a+rX /usr/local && rm /tmp/w.zip

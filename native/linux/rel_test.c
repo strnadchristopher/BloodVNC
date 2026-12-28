@@ -11,7 +11,7 @@ static int fail(const char *what) { uint8_t e[256]; int n = bv_last_error(e, siz
 /* SDL is built without its renderer, so a window needs GL to appear on Wayland. */
 static void show(SDL_Window *w, float g) {
   static void (*color)(float, float, float, float), (*clear)(unsigned);
-  if (!color) { SDL_GL_CreateContext(w); color = (void *)SDL_GL_GetProcAddress("glClearColor"); clear = (void *)SDL_GL_GetProcAddress("glClear"); }
+  if (!color) { if (!SDL_GL_CreateContext(w)) printf("no GL: %s\n", SDL_GetError()); color = (void *)SDL_GL_GetProcAddress("glClearColor"); clear = (void *)SDL_GL_GetProcAddress("glClear"); }
   if (color) { color(g, 0.4f, 0.5f, 1); clear(0x4000); SDL_GL_SwapWindow(w); }
 }
 static double sx, sy; static int moves, downs, ups;
@@ -32,13 +32,16 @@ static void look(double dx, double dy, int n) {
 int main(void) {
   if (bv_host_open() < 0) return fail("open");
   SDL_SetHint(SDL_HINT_APP_ID, "bv-test");
-  SDL_Window *w; if (!SDL_Init(SDL_INIT_VIDEO) || !(w = SDL_CreateWindow("bv-test", 800, 600, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_OPENGL))) { printf("window: %s\n", SDL_GetError()); return 1; }
+  SDL_Window *w = NULL; if (!SDL_Init(SDL_INIT_VIDEO) || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) || !SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2) || !(w = SDL_CreateWindow("bv-test", 800, 600, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_OPENGL))) { printf("window: %s\n", SDL_GetError()); return 1; }
   for (int i = 0; i < 4; i++) { show(w, 0.2f); drain(250); }
   bv_stream_config cfg = { .target_kind = BV_TARGET_DESKTOP, .codecs = BV_CODEC_H264 | BV_CODEC_HEVC, .max_fps = 60 }; int r;
   for (int i = 0; (r = bv_host_stream_start(&cfg, &s)) == BV_E_PERMISSION && i < 600; i++) drain(100);
   if (r < 0) return fail("start");
   bv_input mid = { .type = BV_IN_MOVE, .x = 32768, .y = 32768 }; bv_host_input(s, &mid, 1); drain(500);
+  /* click into the game, as a person would: some desktops don't let new windows take the focus */
+  mid.type = BV_IN_BUTTON; mid.code = 1; mid.value = 1; bv_host_input(s, &mid, 1); mid.value = 0; bv_host_input(s, &mid, 1); drain(400);
   if (!SDL_GetKeyboardFocus()) { SDL_RaiseWindow(w); drain(300); }
+  printf("     focus %s\n", SDL_GetKeyboardFocus() ? "yes" : "no");
   CHECK(SDL_SetWindowRelativeMouseMode(w, true), "%s: the game locks the pointer", SDL_GetCurrentVideoDriver()); drain(300);
   zero(); look(37, -11, 100);
   CHECK(fabs(sx - 3700) < 2 && fabs(sy + 1100) < 2, "100 steps of 37,-11 turn the view 3700,-1100, past every screen edge: got %.1f,%.1f in %d events", sx, sy, moves);

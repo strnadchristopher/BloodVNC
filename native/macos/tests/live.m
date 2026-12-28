@@ -103,7 +103,7 @@ static void window_test(void) {
         if (i % 20 == 0) busy += gpu(), gn++;
     }
     double secs = (bvm_now_ns() - t0) / 1e9;
-    CHECK(shown > N * 9 / 10, "HEVC 2560x1440 at 60 fps: %d of %d frames seen reaching the display (%d on screen, %d dropped) in %.1f s", shown, N,
+    CHECK(shown > N * 9 / 10, "HEVC 2560x1440, one frame at a time: %d of %d frames seen reaching the display (%d on screen, %d dropped) in %.1f s", shown, N,
           g_onscreen - on0, g_never - never0, secs);
     if (shown) line("submit to on the display", lat, shown);
     printf("      viewer CPU %.1f%% of a core without the test encoder; whole-Mac GPU %.0f%% before, %.0f%% during\n", 100 * (cpu() - c0 - spent) / secs,

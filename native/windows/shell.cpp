@@ -311,6 +311,7 @@ extern "C" int32_t bv_clipboard_next(uint32_t timeout_ms, uint8_t *buf, size_t c
   bool pending;
   { Lock l(g_clip.lock); pending = g_clip.pending; }
   if (!pending && WaitForSingleObject(g_clip.changed, timeout_ms) != WAIT_OBJECT_0) return 0;
+  Sleep(80); // programs often reopen the clipboard right after a copy, and fail if we hold it
   // Password managers mark what must not be copied elsewhere.
   static const UINT secret = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
   { Lock l(g_clip.lock); g_clip.pending = false; }

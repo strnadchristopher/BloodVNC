@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
 
   bv_stream_config cfg = { .target_kind = mon ? BV_TARGET_MONITOR : BV_TARGET_DESKTOP, .target_id = mon, .codecs = BV_CODEC_H264 | BV_CODEC_HEVC, .max_fps = 240 };
   int32_t started; /* a portal has to be allowed first */
-  for (int i = 0; (started = bv_host_stream_start(&cfg, &s)) == BV_E_PERMISSION && i < 200; i++) drain(100);
+  for (int i = 0; (started = bv_host_stream_start(&cfg, &s)) == BV_E_PERMISSION && i < 600; i++) drain(100);
   if (started < 0) return fail("start");
   n = frame(s, 1000, &f, &p);
   if (n < 0) fail("first frame");

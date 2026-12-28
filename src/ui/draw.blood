@@ -73,8 +73,10 @@ priv fn home(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
 }
 
 /// A list that keeps the row under the keyboard in sight and shows where it stands.
-priv fn rows(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look, n: u64, pitch: f32, room: f32, body: |mut ui.View<bloodvnc.ui.Msg>, u64, f32| -> ()) {
+priv fn rows(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look, n: u64, pitch: f32, space: f32, body: |mut ui.View<bloodvnc.ui.Msg>, u64, f32| -> ()) {
     let all = n.to_f32() * pitch
+    // Whole rows only: a sliver of the next one looks like a mistake.
+    let room: f32 = if all > space && space > pitch { std.f32.floor(space / pitch) * pitch } else { space }
     let most: f32 = if all > room { all - room } else { 0.0 }
     let top = s.top
     if s.keep is .Some(k) {
@@ -88,7 +90,7 @@ priv fn rows(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
     let _ = track.scroll_to(ui.engine.units(top))
     let at = track.shown()
     v.stack("rows", ui.Box { h: .Fill }) { mut v =>
-        v.list("list", ui.Box { w: .Fill, h: .Fill }, at) { mut v => for i in at.first..at.end { body(mut v, i, top) } }
+        v.list("list", ui.Box { w: .Fill, h: if most > 0.0 { .Fixed { pt: room } } else { .Fill } }, at) { mut v => for i in at.first..at.end { body(mut v, i, top) } }
         if most > 0.0 {
             let bar: f32 = std.num.max(room * room / all, 24.0)
             v.col("where", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: (room - bar) * top / most, right: 0.0, bottom: 0.0 } }) { mut v =>

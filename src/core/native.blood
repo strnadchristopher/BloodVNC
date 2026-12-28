@@ -50,6 +50,7 @@ pub shareable extern service Native {
     fn view_submit(v: u64, info: Frame, data: [u8]) -> i32 = "bv_view_submit"
     fn view_poll(v: u64, timeout_ms: u32, mut events: [ViewEvent]) -> i32 = "bv_view_poll"
     fn view_set(v: u64, flags: u32) -> i32 = "bv_view_set"
+    fn view_overlay(v: u64, x: i32, y: i32, w: u32, h: u32, bgra: [u8]) -> i32 = "bv_view_overlay"
     fn view_title(v: u64, title: [u8]) -> i32 = "bv_view_title"
     fn view_cursor(v: u64, info: Cursor, bgra: [u8]) -> i32 = "bv_view_cursor"
     fn view_stats(v: u64, mut out: ViewStats) -> i32 = "bv_view_get_stats"

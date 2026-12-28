@@ -1,0 +1,58 @@
+namespace bloodvnc.core
+
+const S: u64 = 1_000_000_000
+
+priv fn at(kind: u32, a: i32, b: i32, c: i32) -> ViewEvent { ViewEvent { kind, a, b, c } }
+
+priv fn opened() -> Bar {
+    let b = bar_new(false, 1280, 720)
+    b.can = .Yes
+    bar_show(mut b, S)
+    b
+}
+
+test "each button does its own thing, and only when pressed and let go on it" {
+    let b = opened()
+    let _ = bar_event(mut b, at(5, 20, 20, 1), false, S)
+    assert bar_event(mut b, at(5, 20, 20, 2), false, S) is .Fullscreen
+    let _ = bar_event(mut b, at(5, 100, 20, 1), false, S)
+    assert bar_event(mut b, at(5, 190, 20, 2), false, S) is .None
+    let _ = bar_event(mut b, at(5, 100, 20, 1), false, S)
+    assert bar_event(mut b, at(5, 100, 20, 2), false, S) is .Capture
+}
+
+test "an older computer gets a reason, never a capture" {
+    let b = opened()
+    b.can = .TooOld
+    let _ = bar_event(mut b, at(5, 100, 20, 1), false, S)
+    assert bar_event(mut b, at(5, 100, 20, 2), false, S) is .None
+    assert std.text.starts_with(bar_line(b), "Update BloodVNC")
+    assert bar_event(mut b, at(6, 4, 0, 0), false, S) is .None
+}
+
+test "the bar stays under the pointer, then leaves, and resting on the handle brings it back" {
+    let b = opened()
+    let _ = bar_event(mut b, at(5, 20, 20, 0), false, S)
+    let _ = bar_tick(mut b, 60 * S)
+    assert bar_picture(b).h == 68
+    let _ = bar_event(mut b, at(5, 0, 0, 3), false, 60 * S)
+    let _ = bar_tick(mut b, 62 * S)
+    assert bar_picture(b).h == 8
+    let _ = bar_event(mut b, at(5, 40, 4, 0), false, 70 * S)
+    let _ = bar_tick(mut b, 70 * S + 100_000_000)
+    assert bar_picture(b).h == 8
+    let _ = bar_tick(mut b, 70 * S + 160_000_000)
+    assert bar_picture(b).h == 40
+}
+
+test "captured shows the way out, then nothing, and three Escapes show it again" {
+    let b = opened()
+    let _ = bar_event(mut b, at(8, 1, 0, 0), false, S)
+    assert bar_line(b) == "Mouse captured. Press Ctrl+Alt+Shift+Z to release."
+    let _ = bar_tick(mut b, 6 * S)
+    assert bar_picture(b).w == 0
+    for _ in 0..3 { let _ = bar_event(mut b, ViewEvent { kind: 1, in_kind: 4, in_code: 41, in_value: 1 }, false, 7 * S) }
+    assert bar_line(b) != ""
+    let _ = bar_event(mut b, at(8, 0, 4, 0), true, 8 * S)
+    assert bar_line(b) == "Connection stalled. Mouse released."
+}

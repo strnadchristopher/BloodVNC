@@ -25,7 +25,7 @@ function Shot($name) {
 }
 $bad = 0
 function Check($name, $ok) { if ($ok) { "ok    $name" } else { "FAIL  $name"; $script:bad++ } }
-function Viewers { @(Get-CimInstance Win32_Process -Filter "Name='bloodvnc.exe'" | Where-Object { $_.CommandLine -match ' view ' }) }
+function Viewers { @(Get-CimInstance Win32_Process -Filter "Name='bloodvnc.exe'" | Where-Object { $_.CommandLine -match '[" ]view[" ]' }) }
 
 $env:BLOODVNC_DATA = "$PWD\h"
 $server = Start-Process "$PWD\bloodvnc.exe" 'host' -PassThru -RedirectStandardOutput out\w-host.txt -RedirectStandardError out\w-host-err.txt
@@ -44,7 +44,8 @@ $p = New-Object W+P; $p.X = [int]($r.Rt / 2); $p.Y = [int]($r.B * 0.2); [W]::Cli
 [W]::SetCursorPos($p.X, $p.Y) | Out-Null; Start-Sleep -Milliseconds 300
 [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 Start-Sleep 6; Shot 'w3-opened'
-Check 'clicking the screen opens a viewer' ((Viewers).Count -eq 1)
+Get-CimInstance Win32_Process -Filter "Name='bloodvnc.exe'" | ForEach-Object { "running: $($_.CommandLine)" }
+Check 'clicking the screen opens one viewer' (@(Viewers).Count -eq 1)
 Viewers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep 2; Shot 'w4-lost'
 $cpu = (Get-Process -Id $win.Id).CPU; Start-Sleep 10; $win.Refresh()

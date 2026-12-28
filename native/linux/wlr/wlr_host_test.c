@@ -111,12 +111,14 @@ int main(int argc, char **argv) {
   send1(s, (bv_input){ .type = BV_IN_SCROLL, .y = 120 }); n = want(SDL_EVENT_MOUSE_WHEEL, &e); CHECK(n && e.wheel.y < 0, "one notch scrolls down: %.2f", n ? e.wheel.y : 0);
   send1(s, (bv_input){ .type = BV_IN_SCROLL, .y = 30 }); n = want(SDL_EVENT_MOUSE_WHEEL, &e); CHECK(n && e.wheel.y < 0 && e.wheel.y > -1, "a quarter notch scrolls smoothly: %.2f", n ? e.wheel.y : 0);
   SDL_StartTextInput(win); drain(200);
+  /* a headless desktop only gains a keyboard with the first key, and the window needs a moment to notice */
+  send1(s, (bv_input){ .type = BV_IN_KEY, .code = 0xe1, .value = 1 }); send1(s, (bv_input){ .type = BV_IN_KEY, .code = 0xe1, .value = 0 }); drain(300);
   send1(s, (bv_input){ .type = BV_IN_KEY, .code = 0xe1, .value = 1 }); send1(s, (bv_input){ .type = BV_IN_KEY, .code = 4, .value = 1 });
   n = want(SDL_EVENT_TEXT_INPUT, &e); CHECK(n && !strcmp(e.text.text, "A"), "shift and A types \"%s\"", n ? e.text.text : "");
   send1(s, (bv_input){ .type = BV_IN_RELEASE_ALL }); n = want(SDL_EVENT_KEY_UP, &e); CHECK(n, "release all lets go of the keys"); drain(200);
   static const uint32_t say[] = { 0x20ac, 'z', 0x00e9, 0x4f60 }; bv_input t[4]; char text[64] = "";
   for (int i = 0; i < 4; i++) t[i] = (bv_input){ .type = BV_IN_TEXT, .code = say[i] };
-  bv_host_input(s, t, 4);
+  uint64_t t_in = SDL_GetTicksNS(); bv_host_input(s, t, 4); printf("     four input events took %.2f ms\n", (double)(SDL_GetTicksNS() - t_in) / 1e6);
   while (strlen(text) < 9 && want(SDL_EVENT_TEXT_INPUT, &e)) strncat(text, e.text.text, sizeof text - strlen(text) - 1);
   CHECK(!strcmp(text, "\u20acz\u00e9\u4f60"), "typed text arrives in any script: \"%s\"", text);
   send1(s, (bv_input){ .type = BV_IN_KEY, .code = 5, .value = 1 }); send1(s, (bv_input){ .type = BV_IN_KEY, .code = 5, .value = 0 });

@@ -116,10 +116,10 @@ static int closed(sd_bus_message *m, void *user, sd_bus_error *e) { session[0] =
 /* Waits for bus traffic without holding the lock, so input can go out meanwhile. */
 static int turn(int ms) {
   pthread_mutex_lock(&bus_lock);
-  int r; while ((r = sd_bus_process(bus, NULL)) > 0) {}
+  int r, did = 0; while ((r = sd_bus_process(bus, NULL)) > 0) did = 1;
   struct pollfd p[2] = { { sd_bus_get_fd(bus), (short)sd_bus_get_events(bus), 0 }, { wake, POLLIN, 0 } };
   pthread_mutex_unlock(&bus_lock);
-  if (r < 0) return r;
+  if (r < 0 || did) return r; /* something arrived: let the caller look before sleeping */
   if (poll(p, 2, ms) < 0 && errno != EINTR) return -errno;
   uint64_t v; if (p[1].revents && read(wake, &v, 8) < 0) {}
   return 0;
@@ -506,11 +506,14 @@ int32_t bv_portal_host_cursor(uint64_t id, uint32_t ms, uint64_t known, bv_curso
 
 /* ---- input, through the same permission ---- */
 static uint8_t held[32], held_btn; /* bus_lock */
+/* KDE's portal (seen in 6.8) turns "one step" into a single pixel and flips the vertical direction of smooth scrolling. */
+static int is_kde(void) { static int k = -1; const char *d = getenv("XDG_CURRENT_DESKTOP"); if (k < 0) k = d && strstr(d, "KDE"); return k; }
+/* Waits for each answer: the portal handles calls on several threads, so events sent back to back can swap places. */
 static void tell(const char *method, const char *types, ...) {
   sd_bus_message *m = NULL; va_list ap;
   if (!*session || sd_bus_message_new_method_call(bus, &m, DEST, PATH, REMOTE, method) < 0) return;
   va_start(ap, types);
-  if (sd_bus_message_append(m, "oa{sv}", session, 0) >= 0 && sd_bus_message_appendv(m, types, ap) >= 0) { sd_bus_message_set_expect_reply(m, 0); sd_bus_send(bus, m, NULL); }
+  if (sd_bus_message_append(m, "oa{sv}", session, 0) >= 0 && sd_bus_message_appendv(m, types, ap) >= 0) sd_bus_call(bus, m, 300000, NULL, NULL);
   va_end(ap); sd_bus_message_unref(m);
 }
 static void key(uint32_t code, int down) {
@@ -539,7 +542,8 @@ int32_t bv_portal_host_input(uint64_t id, const bv_input *ev, size_t n) {
     case BV_IN_REL_MOVE: tell("NotifyPointerMotion", "dd", e->x / 65536.0, e->y / 65536.0); break;
     case BV_IN_BUTTON: point(e, have ? &m : NULL); button(e->code, e->value != 0); break;
     case BV_IN_SCROLL:
-      if (e->x % 120 == 0 && e->y % 120 == 0) { if (e->y) tell("NotifyPointerAxisDiscrete", "ui", 0u, e->y / 120); if (e->x) tell("NotifyPointerAxisDiscrete", "ui", 1u, e->x / 120); }
+      if (is_kde()) tell("NotifyPointerAxis", "dd", e->x / 8.0, -e->y / 8.0);
+      else if (e->x % 120 == 0 && e->y % 120 == 0) { if (e->y) tell("NotifyPointerAxisDiscrete", "ui", 0u, e->y / 120); if (e->x) tell("NotifyPointerAxisDiscrete", "ui", 1u, e->x / 120); }
       else tell("NotifyPointerAxis", "dd", e->x / 12.0, e->y / 12.0);
       break;
     case BV_IN_KEY: if (e->value != 2) key(bv_hid_to_evdev(e->code), e->value != 0); break;
@@ -551,7 +555,7 @@ int32_t bv_portal_host_input(uint64_t id, const bv_input *ev, size_t n) {
     default: break;
     }
   }
-  sd_bus_flush(bus);
   pthread_mutex_unlock(&bus_lock);
+  poke(); /* signals may have arrived with the answers */
   return 0;
 }

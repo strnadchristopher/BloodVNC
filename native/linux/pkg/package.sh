@@ -15,6 +15,7 @@ deps=${BV_DEPS:-build/deps/linux}
 [ -f "$deps/lib/libavcodec.a" ] || native/linux/codec/build-deps.sh "$deps" "${JOBS:-$(nproc)}"
 native/linux/build.sh
 tools/deps.sh
+"$blood/blood" pkg fetch
 BLOOD_CC=${BLOOD_CC:-clang} tools/build.sh
 dist=build/dist; name=bloodvnc-$version-linux-x86_64; rm -rf "$dist/$name" "$dist/root"; mkdir -p "$dist/$name"
 strip -o "$dist/$name/bloodvnc" build/bin/bloodvnc

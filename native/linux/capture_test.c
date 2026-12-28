@@ -58,7 +58,8 @@ int main(int argc, char **argv) {
   CHECK(free_buttons == 1 && !pos_buttons, "a click carries no position");
   zero(); chord(29); CHECK(on == 0 && why == 1 && released == 1 && !up, "Ctrl+Alt+Shift+Z frees the mouse and lets go of held W and button once, with no stray key releases (%d, %d)", released, up); CHECK(!letter, "the Z never goes to the host"); CHECK(!hot, "one press doesn't start capture again");
   zero(); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS }); key(26, 0); CHECK(!up && !pos_buttons && !free_buttons, "letting go of them for real sends nothing more");
-  drain(200); float x, y; SDL_GetMouseState(&x, &y); zero(); look(3, 3, 10); CHECK(abs_moves > 0 && !rel_moves, "after release, moves are positions again"); CHECK(fabsf(x - px) < 4 && fabsf(y - py) < 4, "the pointer is in the middle: %.0f,%.0f, want %.0f,%.0f", x, y, px, py);
+  drain(200); float x, y; SDL_GetMouseState(&x, &y); zero(); look(3, 3, 10); CHECK(!abs_moves && !rel_moves, "after release from a hidden pointer, moving sends nothing that could jerk the game");
+  act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .value = 1, .flags = BV_IN_NO_POS }); act((bv_input){ .type = BV_IN_BUTTON, .code = 1, .flags = BV_IN_NO_POS }); CHECK(pos_buttons == 2, "a click goes through with its position"); zero(); look(3, 3, 10); CHECK(abs_moves > 0 && !rel_moves, "and then moves are positions again"); CHECK(fabsf(x - px) < 4 && fabsf(y - py) < 4, "the pointer is in the middle: %.0f,%.0f, want %.0f,%.0f", x, y, px, py);
   zero(); chord(29); CHECK(hot == 4 && !letter, "the same shortcut asks to start capture");
   { static uint32_t red[24 * 24]; for (int i = 0; i < 24 * 24; i++) red[i] = 0xffff0000;
     bv_cursor c = { .serial = 1, .x = 16384, .y = 16384, .visible = 1, .width = 24, .height = 24 }; bv_view_cursor(v, &c, (uint8_t *)red, sizeof red); grab();

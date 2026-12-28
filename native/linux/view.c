@@ -41,7 +41,7 @@ static struct {
   bv_view_stats st;
   bv_event q[256]; int qn;
   int in_overlay, focused, grab, scale; uint8_t down[232], btn; float wheel_x, wheel_y; /* down, btn: what the host thinks is held */
-  atomic_int capture; atomic_uint polls; int guarded;
+  atomic_int capture; atomic_uint polls; int guarded, hush; /* hush: just released from a game that may still hold the host's pointer */
   bv_cursor at; int cw, ch;    /* the host's pointer, drawn while captured; under lock */
 } V = { .lock = PTHREAD_MUTEX_INITIALIZER, .qlock = PTHREAD_MUTEX_INITIALIZER };
 
@@ -297,7 +297,7 @@ static void capture_end(int why) {
   pthread_mutex_lock(&V.lock); fit(&x, &y, &w, &h); bv_cursor at = V.at; pthread_mutex_unlock(&V.lock);
   if (!at.visible) at.x = at.y = 32768;
   SDL_WarpMouseInWindow(V.win, (x + (float)at.x * (w - 1) / 65535) / d, (y + (float)at.y * (h - 1) / 65535) / d);
-  release_all(); show_cursor(); redraw();
+  V.hush = !at.visible; release_all(); show_cursor(); redraw();
   push((bv_event){ .type = BV_EV_CAPTURE, .b = why });
 }
 static int32_t capture_start(void) {
@@ -309,7 +309,7 @@ static int32_t capture_start(void) {
     pthread_detach(t); V.guarded = 1;
   }
   if (!SDL_SetWindowRelativeMouseMode(V.win, true)) return bv_set_error(BV_E_UNSUPPORTED, "this desktop can't lock the mouse: %s", SDL_GetError());
-  V.in_overlay = 0; atomic_store(&V.capture, 1);
+  V.in_overlay = V.hush = 0; atomic_store(&V.capture, 1);
   redraw(); push((bv_event){ .type = BV_EV_CAPTURE, .a = 1 });
   return 0;
 }
@@ -357,16 +357,18 @@ static void on_event(const SDL_Event *e) {
   case SDL_EVENT_MOUSE_MOTION: {
     if (atomic_load(&V.capture)) { input(BV_IN_REL_MOVE, 0, (int)(e->motion.xrel * 65536), (int)(e->motion.yrel * 65536), 0); break; }
     spot(e->motion.x, e->motion.y, &px, &py, &vx, &vy);
-    pthread_mutex_lock(&V.lock); int in = V.ow && px >= V.ox && py >= V.oy && px < V.ox + V.ow && py < V.oy + V.oh, ox = V.ox, oy = V.oy; pthread_mutex_unlock(&V.lock);
+    pthread_mutex_lock(&V.lock); if (V.at.visible) V.hush = 0; int in = V.ow && px >= V.ox && py >= V.oy && px < V.ox + V.ow && py < V.oy + V.oh, ox = V.ox, oy = V.oy; pthread_mutex_unlock(&V.lock);
     if (e->motion.state && !V.in_overlay) in = 0; /* a drag that started on the video stays there */
     if (in != V.in_overlay) { V.in_overlay = in; show_cursor(); if (!in) push((bv_event){ .type = BV_EV_OVERLAY, .c = 3 }); }
-    if (in) push((bv_event){ .type = BV_EV_OVERLAY, .a = px - ox, .b = py - oy, .c = 0 }); else input(BV_IN_MOVE, 0, vx, vy, 0);
+    if (in) push((bv_event){ .type = BV_EV_OVERLAY, .a = px - ox, .b = py - oy, .c = 0 });
+    else if (!V.hush) input(BV_IN_MOVE, 0, vx, vy, 0); /* a position would jerk the view of a game that holds the pointer */
     break;
   }
   case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
     if (atomic_load(&V.capture)) { button(e->button.button, e->button.down, 0, 0); break; }
     spot(e->button.x, e->button.y, &px, &py, &vx, &vy);
     if (V.in_overlay) { if (e->button.button == 1) push((bv_event){ .type = BV_EV_OVERLAY, .a = px - V.ox, .b = py - V.oy, .c = e->button.down ? 1 : 2 }); break; }
+    if (e->button.down) V.hush = 0;
     button(e->button.button, e->button.down, vx, vy);
     break;
   }

@@ -12,6 +12,8 @@ if [ "${1:-}" != here ]; then
         -v "$cache:/work" -v "$blood:/work/.local/blood-0.0.25:ro" -v "$PWD:/src" -w /src bloodvnc-build22 "$here/package.sh" here
 fi
 deps=${BV_DEPS:-build/deps/linux}
+# Blood assumes AVX2, which many small PCs lack. The video code picks the fastest instructions when it runs, so nothing is lost.
+export BLOOD_CPU=${BLOOD_CPU:-x86-64}
 [ -f "$deps/lib/libavcodec.a" ] || native/linux/codec/build-deps.sh "$deps" "${JOBS:-$(nproc)}"
 native/linux/build.sh
 tools/deps.sh

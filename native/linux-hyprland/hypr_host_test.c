@@ -4,6 +4,7 @@
  *   point                      checks the pointer lands on the right pixel of every monitor; moves the real pointer
  *   keys ID "hid hid ..."      presses USB HID keys together on monitor ID, then releases them
  *   text ID "string"           types it on monitor ID
+ *   mouse ID X Y               at X,Y (0-65535): each button, a drag, wheel and fine scrolling, on monitor ID
  *   cursor ID [seconds]        prints cursor updates */
 #include "bloodvnc.h"
 #include "bv_codec.h"
@@ -97,6 +98,19 @@ int main(int argc, char **argv) {
     if (*c == 't') for (char *p = argv[3]; *p && n < 256; p++) e[n++] = (bv_input){ .type = BV_IN_TEXT, .code = (uint8_t)*p };
     else { for (char *p = strtok(argv[3], " "); p && n < 255; p = strtok(NULL, " ")) e[n++] = (bv_input){ .type = BV_IN_KEY, .code = (uint32_t)strtoul(p, NULL, 0), .value = 1 }; }
     r = bv_hypr_host_input(s, e, n) < 0; usleep(100000); bv_input up = { .type = BV_IN_RELEASE_ALL }; bv_hypr_host_input(s, &up, 1); usleep(200000); bv_hypr_host_stream_stop(s);
+  } else if (!strcmp(c, "mouse") && argc > 4) {
+    uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3); int x = atoi(argv[3]), y = atoi(argv[4]); bv_frame f; bv_hypr_host_stream_next(s, 1000, &f, buf, sizeof buf);
+    /* With no mouse plugged in, apps only get a pointer once ours exists, and Hyprland first reports it at -1,-1. */
+    bv_input near = { .type = BV_IN_MOVE, .x = x - 900, .y = y - 900 }; r = bv_hypr_host_input(s, &near, 1) < 0; usleep(300000);
+    bv_input e[] = { { .type = BV_IN_MOVE, .x = x, .y = y },
+      { .type = BV_IN_BUTTON, .code = 1, .value = 1, .x = x, .y = y }, { .type = BV_IN_BUTTON, .code = 1, .x = x, .y = y },
+      { .type = BV_IN_BUTTON, .code = 2, .value = 1, .x = x, .y = y }, { .type = BV_IN_BUTTON, .code = 2, .x = x, .y = y },
+      { .type = BV_IN_BUTTON, .code = 3, .value = 1, .x = x, .y = y }, { .type = BV_IN_BUTTON, .code = 3, .x = x, .y = y },
+      { .type = BV_IN_BUTTON, .code = 1, .value = 1, .x = x, .y = y }, { .type = BV_IN_MOVE, .x = x + 1500, .y = y + 1500 }, { .type = BV_IN_MOVE, .x = x + 3000, .y = y + 3000 },
+      { .type = BV_IN_BUTTON, .code = 1, .x = x + 3000, .y = y + 3000 },
+      { .type = BV_IN_SCROLL, .y = 120 }, { .type = BV_IN_SCROLL, .y = -120 }, { .type = BV_IN_SCROLL, .x = 120 }, { .type = BV_IN_SCROLL, .y = 30 } };
+    for (size_t i = 0; i < sizeof e / sizeof *e; i++) { r |= bv_hypr_host_input(s, e + i, 1) < 0; usleep(60000); }
+    bv_hypr_host_stream_stop(s);
   } else if (!strcmp(c, "cursor") && argc > 2) {
     uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3), known = 0, end = bv_now() + (uint64_t)((argc > 3 ? atof(argv[3]) : 2) * 1e9); bv_cursor k;
     while (bv_now() < end) { int n = bv_hypr_host_cursor(s, 200, known, &k, buf, sizeof buf); if (n < 0) return die("cursor", n); if (n) printf("%d serial %llu at %d,%d visible %u %ux%u hot %u,%u\n", n, (unsigned long long)k.serial, k.x, k.y, k.visible, k.width, k.height, k.hot_x, k.hot_y); if (n > 1) known = k.serial; }

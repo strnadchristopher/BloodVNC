@@ -8,8 +8,10 @@
 #include <GLES2/gl2ext.h>
 #include <SDL3/SDL.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define API __attribute__((visibility("default")))
 #define GLFN(X) X(PFNGLCREATESHADERPROC, CreateShader) X(PFNGLSHADERSOURCEPROC, ShaderSource) X(PFNGLCOMPILESHADERPROC, CompileShader) \
@@ -39,6 +41,7 @@ static struct {
   bv_view_stats st;
   bv_event q[256]; int qn;
   int in_overlay, focused, grab, scale, held; float wheel_x, wheel_y;
+  atomic_int capture; atomic_uint polls; int guarded; float was_x, was_y;
 } V = { .lock = PTHREAD_MUTEX_INITIALIZER, .qlock = PTHREAD_MUTEX_INITIALIZER };
 
 static const char VS[] = "attribute vec2 p;varying vec2 t;uniform vec4 box;void main(){t=p;gl_Position=vec4(box.xy+p*box.zw,0.,1.);}";
@@ -217,6 +220,8 @@ static void redraw(void) { pthread_mutex_lock(&V.lock); if (current(1)) { draw()
 static void push(bv_event e) {
   bv_event *l = V.qn ? &V.q[V.qn - 1] : NULL;
   if (l && l->type == e.type && ((e.type == BV_EV_INPUT && e.input.type == BV_IN_MOVE && l->input.type == BV_IN_MOVE) || e.type == BV_EV_RESIZE)) { *l = e; return; }
+  if (l && l->type == BV_EV_INPUT && e.type == BV_EV_INPUT && e.input.type == BV_IN_REL_MOVE && l->input.type == BV_IN_REL_MOVE &&
+      abs(l->input.x) < 1 << 29 && abs(l->input.y) < 1 << 29) { l->input.x += e.input.x; l->input.y += e.input.y; return; } /* every step counts */
   if (V.qn < 256) V.q[V.qn++] = e;
 }
 static void input(uint32_t type, uint32_t code, int x, int y, int value) {
@@ -252,10 +257,48 @@ static void take_cursor(void) {
   pthread_mutex_unlock(&V.qlock);
 }
 
+/* ---- pointer capture ---- */
+/* The last way out. Everything else that releases the pointer runs on the window's thread, so if that thread hangs while the
+ * pointer is locked, end the process: the display server then frees pointer and keyboard, and the host releases every key. */
+static void *guard(void *arg) {
+  unsigned seen = 0; int still = 0;
+  for (;;) {
+    usleep(500000); /* counts wake-ups, not time, so waking from sleep doesn't look like a hang */
+    unsigned now = atomic_load(&V.polls);
+    still = atomic_load(&V.capture) && now == seen ? still + 1 : 0; seen = now;
+    if (still < 6) continue;
+    static const char why[] = "The viewer stopped responding while it held the mouse, so it closed to free it.\n";
+    if (write(2, why, sizeof why - 1) < 0) {}
+    _exit(70);
+  }
+  return arg;
+}
+static void capture_end(int why) {
+  if (!atomic_exchange(&V.capture, 0)) return;
+  SDL_SetWindowRelativeMouseMode(V.win, false);
+  if (why != 2) SDL_WarpMouseInWindow(V.win, V.was_x, V.was_y); /* SDL would leave the pointer wherever the movement added up to */
+  V.held = 1; release_all(); show_cursor();
+  push((bv_event){ .type = BV_EV_CAPTURE, .b = why });
+}
+static int32_t capture_start(void) {
+  if (atomic_load(&V.capture)) return 0;
+  if (!(SDL_GetWindowFlags(V.win) & SDL_WINDOW_INPUT_FOCUS)) return bv_set_error(BV_E_AGAIN, "the window isn't in front");
+  if (!V.guarded) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, guard, NULL)) return bv_set_error(BV_E_FAIL, "can't watch over the mouse capture");
+    pthread_detach(t); V.guarded = 1;
+  }
+  SDL_GetMouseState(&V.was_x, &V.was_y);
+  if (!SDL_SetWindowRelativeMouseMode(V.win, true)) return bv_set_error(BV_E_UNSUPPORTED, "this desktop can't lock the mouse: %s", SDL_GetError());
+  V.in_overlay = 0; atomic_store(&V.capture, 1);
+  push((bv_event){ .type = BV_EV_CAPTURE, .a = 1 });
+  return 0;
+}
+
 static int is_hotkey(const SDL_KeyboardEvent *k) {
   const SDL_Keymod need = SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT;
   if (!(k->mod & SDL_KMOD_CTRL) || !(k->mod & SDL_KMOD_ALT) || !(k->mod & SDL_KMOD_SHIFT) || !(k->mod & need)) return 0;
-  return k->scancode == SDL_SCANCODE_B ? 1 : k->scancode == SDL_SCANCODE_F ? 2 : k->scancode == SDL_SCANCODE_Q ? 3 : 0;
+  return k->scancode == SDL_SCANCODE_B ? 1 : k->scancode == SDL_SCANCODE_F ? 2 : k->scancode == SDL_SCANCODE_Q ? 3 : k->scancode == SDL_SCANCODE_M ? 4 : 0;
 }
 
 static void on_event(const SDL_Event *e) {
@@ -270,18 +313,25 @@ static void on_event(const SDL_Event *e) {
   case SDL_EVENT_WINDOW_EXPOSED: redraw(); break;
   case SDL_EVENT_WINDOW_FOCUS_GAINED: case SDL_EVENT_WINDOW_FOCUS_LOST:
     V.focused = e->type == SDL_EVENT_WINDOW_FOCUS_GAINED;
-    if (!V.focused) release_all();
+    if (!V.focused) { capture_end(2); release_all(); }
     push((bv_event){ .type = BV_EV_FOCUS, .a = V.focused });
     break;
   case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
     int h = is_hotkey(&e->key);
-    if (h) { if (e->key.down && !e->key.repeat) { release_all(); push((bv_event){ .type = BV_EV_HOTKEY, .a = h }); } break; }
+    if (h) {
+      if (!e->key.down || e->key.repeat) break;
+      int had = atomic_load(&V.capture);
+      release_all(); if (h != 2) capture_end(1); /* only full screen leaves the mouse captured */
+      if (h != 4 || !had) push((bv_event){ .type = BV_EV_HOTKEY, .a = h });
+      break;
+    }
     if (e->key.scancode < 4 || e->key.scancode > 231) break; /* SDL scancodes are USB HID usages in this range */
     V.held |= e->key.down;
     input(BV_IN_KEY, (uint32_t)e->key.scancode, 0, 0, e->key.repeat ? 2 : e->key.down);
     break;
   }
   case SDL_EVENT_MOUSE_MOTION: {
+    if (atomic_load(&V.capture)) { input(BV_IN_REL_MOVE, 0, (int)(e->motion.xrel * 65536), (int)(e->motion.yrel * 65536), 0); break; }
     spot(e->motion.x, e->motion.y, &px, &py, &vx, &vy);
     pthread_mutex_lock(&V.lock); int in = V.ow && px >= V.ox && py >= V.oy && px < V.ox + V.ow && py < V.oy + V.oh, ox = V.ox, oy = V.oy; pthread_mutex_unlock(&V.lock);
     if (e->motion.state && !V.in_overlay) in = 0; /* a drag that started on the video stays there */
@@ -290,6 +340,7 @@ static void on_event(const SDL_Event *e) {
     break;
   }
   case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+    if (atomic_load(&V.capture)) { V.held |= e->button.down; if (e->button.button <= 5) input(BV_IN_BUTTON, e->button.button, -1, -1, e->button.down); break; }
     spot(e->button.x, e->button.y, &px, &py, &vx, &vy);
     if (V.in_overlay) { if (e->button.button == 1) push((bv_event){ .type = BV_EV_OVERLAY, .a = px - V.ox, .b = py - V.oy, .c = e->button.down ? 1 : 2 }); break; }
     V.held |= e->button.down;
@@ -308,6 +359,7 @@ static void on_event(const SDL_Event *e) {
 
 API int32_t bv_view_poll(uint64_t v, uint32_t ms, bv_event *out, size_t max) {
   NEED(v);
+  atomic_fetch_add(&V.polls, 1);
   SDL_Event e;
   if (!V.qn && SDL_WaitEventTimeout(&e, ms > 0x7fffffff ? -1 : (int)ms)) {
     do { if (e.type == V.wake) take_cursor(); else on_event(&e); } while (V.qn < 250 && SDL_PollEvent(&e));
@@ -322,6 +374,8 @@ API int32_t bv_view_set(uint64_t v, uint32_t flags) {
   SDL_SetWindowFullscreen(V.win, (flags & BV_VIEW_FULLSCREEN) != 0);
   SDL_SetWindowKeyboardGrab(V.win, (flags & BV_VIEW_GRAB_KEYS) != 0);
   if (flags & BV_VIEW_HIDDEN) SDL_HideWindow(V.win); else SDL_ShowWindow(V.win);
+  if (flags & BV_VIEW_CAPTURE && !(flags & BV_VIEW_HIDDEN)) return capture_start();
+  capture_end(0);
   return 0;
 }
 API int32_t bv_view_title(uint64_t v, const uint8_t *title, size_t len) {
@@ -363,6 +417,7 @@ API int32_t bv_view_get_stats(uint64_t v, bv_view_stats *out) {
 }
 API int32_t bv_view_close(uint64_t v) {
   NEED(v);
+  capture_end(0);
   pthread_mutex_lock(&V.lock);
   current(0); SDL_GL_DestroyContext(V.gl); bvc_dec_close(V.dec); V.dec = NULL;
   if (V.sdl_cur) SDL_DestroyCursor(V.sdl_cur);

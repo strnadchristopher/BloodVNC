@@ -540,7 +540,7 @@ int32_t bv_portal_host_input(uint64_t id, const bv_input *ev, size_t n) {
     switch (e->type) {
     case BV_IN_MOVE: point(e, have ? &m : NULL); break;
     case BV_IN_REL_MOVE: tell("NotifyPointerMotion", "dd", e->x / 65536.0, e->y / 65536.0); break;
-    case BV_IN_BUTTON: point(e, have ? &m : NULL); button(e->code, e->value != 0); break;
+    case BV_IN_BUTTON: if (e->x >= 0) point(e, have ? &m : NULL); button(e->code, e->value != 0); break;
     case BV_IN_SCROLL:
       if (is_kde()) tell("NotifyPointerAxis", "dd", e->x / 8.0, -e->y / 8.0);
       else if (e->x % 120 == 0 && e->y % 120 == 0) { if (e->y) tell("NotifyPointerAxisDiscrete", "ui", 0u, e->y / 120); if (e->x) tell("NotifyPointerAxisDiscrete", "ui", 1u, e->x / 120); }

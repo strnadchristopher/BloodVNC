@@ -1,5 +1,9 @@
 # Release builds happen on the oldest distribution we support, so the program runs on everything newer.
-FROM ubuntu:24.04
+FROM ubuntu:22.04
+# Blood needs Clang 19; Ubuntu 22.04 stops at 15, so it comes from the LLVM project's own archive.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null \
+ && curl -fsSL --retry 5 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/llvm.asc \
+ && echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-19 main" > /etc/apt/sources.list.d/llvm.list
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
     ca-certificates curl git xz-utils unzip make cmake ninja-build nasm pkg-config python3 clang-19 lld-19 llvm-19 g++ zstd libarchive-tools \
     libva-dev libdrm-dev libgbm-dev libegl-dev libgles-dev libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev \

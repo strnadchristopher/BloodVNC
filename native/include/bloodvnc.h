@@ -63,7 +63,7 @@ typedef struct bv_frame {
 /* ---- Input ------------------------------------------------------------------------------- */
 enum {
   BV_IN_MOVE = 1,    /* x, y */
-  BV_IN_BUTTON = 2,  /* code: 1 left 2 middle 3 right 4 back 5 forward; value 1 down, 0 up; x, y */
+  BV_IN_BUTTON = 2,  /* code: 1 left 2 middle 3 right 4 back 5 forward; value 1 down, 0 up; x, y, or both -1 for wherever the pointer is */
   BV_IN_SCROLL = 3,  /* x, y: 1/120 of a wheel notch, positive right and down */
   BV_IN_KEY = 4,     /* code: USB HID usage (page 7), a physical key; value 1 down, 0 up, 2 repeat */
   BV_IN_TEXT = 5,    /* code: one Unicode scalar, for IME or pasted text */
@@ -146,7 +146,11 @@ int32_t bv_clipboard_set(const uint8_t *text, size_t len);
  * on any thread. */
 int32_t bv_view_codecs(void); /* mask this machine can decode, hardware first */
 
-enum { BV_VIEW_FULLSCREEN = 1u << 0, BV_VIEW_GRAB_KEYS = 1u << 1, BV_VIEW_HIDDEN = 1u << 2 };
+enum { BV_VIEW_FULLSCREEN = 1u << 0, BV_VIEW_GRAB_KEYS = 1u << 1, BV_VIEW_HIDDEN = 1u << 2,
+  /* Lock and hide the local pointer; movement arrives as BV_IN_REL_MOVE and buttons with x = y = -1. The window ends
+   * this by itself on its release shortcut and on focus loss, then says so with BV_EV_CAPTURE. */
+  BV_VIEW_CAPTURE = 1u << 3
+};
 /* 32 bytes */
 typedef struct bv_view_config {
   uint32_t width, height; /* first client-area size in pixels, 0 = pick */
@@ -165,8 +169,9 @@ enum {
   BV_EV_CLOSE = 3,
   BV_EV_FOCUS = 4,      /* a: 1 gained, 0 lost */
   BV_EV_OVERLAY = 5,    /* pointer inside the overlay; a, b: pixel in it; c: 0 move 1 down 2 up 3 leave */
-  BV_EV_HOTKEY = 6,     /* a: 1 toggle the bar, 2 toggle full screen, 3 disconnect */
-  BV_EV_NEED_KEY = 7    /* decoder reset, ask the host to recover */
+  BV_EV_HOTKEY = 6,     /* a: 1 toggle the bar, 2 toggle full screen, 3 disconnect, 4 start capture */
+  BV_EV_NEED_KEY = 7,   /* decoder reset, ask the host to recover */
+  BV_EV_CAPTURE = 8     /* a: 1 on, 0 off; b, why off: 0 asked, 1 release shortcut, 2 focus lost */
 };
 /* 40 bytes */
 typedef struct bv_event {

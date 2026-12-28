@@ -23,7 +23,9 @@ rm -f "$out/bvnative.lib"
 "$BVNC_LLVM_LIB" /nologo "/out:$out/bvnative.lib" "${objs[@]}"
 if [ "${1:-}" = test ]; then
   mkdir -p build/bin
-  "$BVNC_CLANG" "${flags[@]}" -fuse-ld=lld "$here/test/viewtest.cpp" "$out/bvnative.lib" -o build/bin/viewtest.exe \
-    -Wl,/DEBUG:NONE $(printf -- '-l%s ' $BVNC_WINLIBS)
+  for t in viewtest hosttest; do
+    "$BVNC_CLANG" "${flags[@]}" -fuse-ld=lld "$here/test/$t.cpp" "$out/bvnative.lib" -o "build/bin/$t.exe" \
+      -Wl,/DEBUG:NONE $(printf -- '-l%s ' $BVNC_WINLIBS)
+  done
 fi
 echo "ok: $out/bvnative.lib"

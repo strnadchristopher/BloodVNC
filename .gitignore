@@ -6,3 +6,4 @@ build/
 *.log
 third_party/libsodium/
 .DS_Store
+src/core/lib/

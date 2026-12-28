@@ -1,0 +1,112 @@
+/// The few libsodium calls the protocol uses, and small safe wrappers around them.
+namespace bloodvnc.core
+
+pub const KEY_LEN: u64 = 32
+pub const TAG_LEN: u64 = 16
+
+/// A message failed authentication, a key was unusable, or a peer broke the protocol.
+@derive(Copy, Show)
+pub struct BadCrypto { step: u32 }
+
+pub extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn random(@ptr mut out: [u8], len: std.ffi.CSize) = "randombytes_buf"
+    fn sha256(@ptr mut out: [u8], @ptr data: [u8], len: u64) -> i32 = "crypto_hash_sha256"
+    fn sha512(@ptr mut out: [u8], @ptr data: [u8], len: u64) -> i32 = "crypto_hash_sha512"
+    fn hmac(@ptr mut out: [u8], @ptr data: [u8], len: u64, @ptr key: [u8]) -> i32 = "crypto_auth_hmacsha256"
+    fn x25519(@ptr mut out: [u8], @ptr scalar: [u8], @ptr point: [u8]) -> i32 = "crypto_scalarmult_curve25519"
+    fn x25519_base(@ptr mut out: [u8], @ptr scalar: [u8]) -> i32 = "crypto_scalarmult_curve25519_base"
+    fn aead_seal(@ptr mut out: [u8], @ptr out_len: Option<[u8]>, @ptr msg: [u8], msg_len: u64, @ptr ad: [u8], ad_len: u64, @ptr nsec: Option<[u8]>, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_chacha20poly1305_ietf_encrypt"
+    fn aead_open(@ptr mut out: [u8], @ptr out_len: Option<[u8]>, @ptr nsec: Option<[u8]>, @ptr data: [u8], data_len: u64, @ptr ad: [u8], ad_len: u64, @ptr nonce: [u8], @ptr key: [u8]) -> i32 = "crypto_aead_chacha20poly1305_ietf_decrypt"
+    fn ristretto_from_hash(@ptr mut out: [u8], @ptr hash: [u8]) -> i32 = "crypto_core_ristretto255_from_hash"
+    fn ristretto_random_scalar(@ptr mut out: [u8]) = "crypto_core_ristretto255_scalar_random"
+    fn ristretto_mul(@ptr mut out: [u8], @ptr scalar: [u8], @ptr point: [u8]) -> i32 = "crypto_scalarmult_ristretto255"
+    fn same(@ptr a: [u8], @ptr b: [u8], len: std.ffi.CSize) -> i32 = "sodium_memcmp"
+    fn wipe(@ptr mut b: [u8], len: std.ffi.CSize) = "sodium_memzero"
+}
+
+pub fn zeros(n: u64) -> Vec<u8> { Vec.filled<u8>(n, 0) }
+
+pub fn crypto_start() needs { Sodium } fails { BadCrypto } {
+    if Sodium.init() < 0 { fail BadCrypto { step: 1 } }
+}
+
+pub fn random_bytes(n: u64) -> Vec<u8> needs { Sodium } {
+    let v = zeros(n)
+    Sodium.random(mut v.items.slice_mut(0, n), std.ffi.CSize.from_u64(n))
+    v
+}
+
+pub fn wipe(mut v: Vec<u8>) needs { Sodium } {
+    let n = v.len()
+    if n > 0 { Sodium.wipe(mut v.items.slice_mut(0, n), std.ffi.CSize.from_u64(n)) }
+}
+
+/// Constant-time comparison.
+pub fn same_bytes(a: [u8], b: [u8]) -> bool needs { Sodium } {
+    a.len() == b.len() && Sodium.same(a, b, std.ffi.CSize.from_u64(a.len())) == 0
+}
+
+pub fn sha256(data: [u8]) -> Vec<u8> needs { Sodium } {
+    let out = zeros(32)
+    let _ = Sodium.sha256(mut out.items.slice_mut(0, 32), data, data.len())
+    out
+}
+
+pub fn sha512(data: [u8]) -> Vec<u8> needs { Sodium } {
+    let out = zeros(64)
+    let _ = Sodium.sha512(mut out.items.slice_mut(0, 64), data, data.len())
+    out
+}
+
+/// HMAC-SHA-256 under a 32-byte key.
+pub fn hmac(key: [u8], data: [u8]) -> Vec<u8> needs { Sodium } {
+    assert key.len() == KEY_LEN
+    let out = zeros(32)
+    let _ = Sodium.hmac(mut out.items.slice_mut(0, 32), data, data.len(), key)
+    out
+}
+
+pub fn public_key(secret: [u8]) -> Vec<u8> needs { Sodium } {
+    assert secret.len() == KEY_LEN
+    let out = zeros(32)
+    let _ = Sodium.x25519_base(mut out.items.slice_mut(0, 32), secret)
+    out
+}
+
+/// X25519. Refuses keys that would give an all-zero secret.
+pub fn agree(secret: [u8], peer: [u8]) -> Vec<u8> needs { Sodium } fails { BadCrypto } {
+    if secret.len() != KEY_LEN || peer.len() != KEY_LEN { fail BadCrypto { step: 2 } }
+    let out = zeros(32)
+    if Sodium.x25519(mut out.items.slice_mut(0, 32), secret, peer) != 0 { fail BadCrypto { step: 3 } }
+    out
+}
+
+/// The 12-byte Noise nonce: four zero bytes, then the counter.
+priv fn nonce_of(n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(12)
+    b.push_u32_le(0)
+    b.push_u64_le(n)
+    b.into_vec()
+}
+
+pub fn seal(key: [u8], n: u64, ad: [u8], msg: [u8]) -> Vec<u8> needs { Sodium } {
+    assert key.len() == KEY_LEN
+    let size = msg.len() + TAG_LEN
+    let out = zeros(size)
+    let _ = Sodium.aead_seal(mut out.items.slice_mut(0, size), .None, msg, msg.len(), ad, ad.len(), .None, nonce_of(n), key)
+    out
+}
+
+pub fn open(key: [u8], n: u64, ad: [u8], data: [u8]) -> Vec<u8> needs { Sodium } fails { BadCrypto } {
+    assert key.len() == KEY_LEN
+    if data.len() < TAG_LEN { fail BadCrypto { step: 4 } }
+    let size = data.len() - TAG_LEN
+    // One spare byte, so an empty message still has an address to pass.
+    let out = zeros(size + 1)
+    if Sodium.aead_open(mut out.items.slice_mut(0, size + 1), .None, .None, data, data.len(), ad, ad.len(), nonce_of(n), key) != 0 {
+        fail BadCrypto { step: 5 }
+    }
+    out.truncate(size)
+    out
+}

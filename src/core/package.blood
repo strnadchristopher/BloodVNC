@@ -1,0 +1,10 @@
+/// Protocol, security and session logic. The UI and the program build on this.
+Package {
+    name: "bloodvnc.core"
+    ffi: Ffi {
+        symbols: ["sodium_*", "crypto_*", "randombytes_buf"]
+        linux: Link { libs: ["sodium"], lib_dirs: ["lib"] }
+        macos: Link { libs: ["sodium"], lib_dirs: ["lib"] }
+        windows: Link { libs: ["libsodium", "advapi32"], lib_dirs: ["lib"] }
+    }
+}

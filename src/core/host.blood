@@ -264,11 +264,12 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
                 let epoch = r.u32_le() ?? 0
                 let id = r.u64_le() ?? 0
                 let prompt = (r.u8() ?? 0) == 1
+                let spent = r.u64_le() ?? 0
                 // Zero comes from a viewer that has seen no picture yet. It needs the first one again.
                 if stream == 0 || (epoch != 0 && epoch.to_u64() != l.epoch.load(.Acquire)) { continue }
                 // An ack that stays behind means the last picture was lost and nothing followed it.
                 if m.kind == MSG_ACK {
-                    l.pace.with { mut p => pace_shown(mut p, id, prompt, now) }
+                    l.pace.with { mut p => pace_shown(mut p, id, prompt, spent, now) }
                     note_ack(l, id, now)
                 }
                 let behind = id < l.sent.load(.Acquire) && since(now, l.sent_at.load(.Relaxed)) > 150_000_000
@@ -284,6 +285,11 @@ priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Ne
             MSG_CLIPBOARD => { let _ = Native.clipboard_set(m.body) }
             MSG_SESSIONS => say(l, fd, MSG_SESSIONS, session_list())?,
             MSG_PING => {
+                if m.body.len() >= 16 {
+                    let r = std.bytes.Reader.new(m.body[8..])
+                    let trip = r.u64_le() ?? 0
+                    l.pace.with { mut p => pace_trip(mut p, trip) }
+                }
                 let b = std.bytes.Bytes.new()
                 b.push_bytes(m.body[0..std.num.min(8, m.body.len())])
                 b.push_u64_le(now_ns())
@@ -359,7 +365,7 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
             l.sent.store(0, .Release)
             l.acked.store(0, .Relaxed)
             l.acked_at.store(now_ns(), .Relaxed)
-            l.pace.with { mut p => p = pace() }
+            l.pace.with { mut p => p = pace_again(p) }
             let epoch = l.epoch.load(.Relaxed) + 1
             l.epoch.store(epoch, .Release)
             l.stream.store(handle[0], .Release)
@@ -370,7 +376,13 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
         // Wait here, before the capture, so the picture that follows is a new one.
         let udp_now = on_udp(l)
         let at = now_ns()
-        let ready = l.pace.with { mut p => pace_ready(p, udp_now, at) }
+        let (rate, ready) = l.pace.with { mut p => { let r = pace_rate(mut p, cfg.bitrate_kbps.to_u64(), at); (r, pace_ready(p, udp_now, at)) } }
+        if rate is .Some(k) {
+            let full = if cfg.bitrate_kbps == 0 { RATE_PICK } else { cfg.bitrate_kbps }
+            let _ = Native.stream_tune(handle[0], if k == 0 { full } else { k.to_u32() }, 0)
+            // A still screen would otherwise keep its coarser picture.
+            let _ = Native.stream_recover(handle[0], 0)
+        }
         if !ready { pause(1_000)?; continue }
         let info = Frame {}
         let n = Native.stream_next(handle[0], 100, mut info, mut buf.items.slice_mut(FRAME_HEADER, size))
@@ -394,7 +406,7 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
         if fragment_count(blob.len()) <= FRAG_MAX { keep(l, epoch, info.id, blob) }
         if to is .Some(addr) && fragment_count(blob.len()) <= FRAG_MAX {
             let count = fragment_count(blob.len())
-            l.pace.with { mut p => pace_sent(mut p, info.id, now_ns()) }
+            l.pace.with { mut p => pace_sent(mut p, info.id, blob.len(), now_ns()) }
             for i in 0..count {
                 // A short rest between bursts, so a big picture doesn't overrun the receiver.
                 if i > 0 && i % 64 == 0 { pause(400)? }
@@ -406,7 +418,7 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
             let b = std.bytes.Bytes.with_capacity(blob.len() + 4)
             b.push_u32_le(epoch)
             b.push_bytes(blob)
-            l.pace.with { mut p => pace_sent(mut p, info.id, now_ns()) }
+            l.pace.with { mut p => pace_sent(mut p, info.id, blob.len(), now_ns()) }
             say(l, fd, MSG_VIDEO, b)?
         } else {
             // Give UDP a moment. The missing acknowledgement brings this picture back.

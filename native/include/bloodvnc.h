@@ -114,7 +114,7 @@ int32_t bv_host_stream_next(uint64_t stream, uint32_t timeout_ms, bv_frame *info
 /* The client lost everything after last_good_id (0 = needs a key frame). Prefer an older reference
  * over a key frame if the encoder can. Any thread. */
 int32_t bv_host_stream_recover(uint64_t stream, uint64_t last_good_id);
-/* 0 keeps the current value. Any thread. */
+/* 0 keeps the current value. A bitrate of UINT32_MAX goes back to the host's own pick. Any thread. */
 int32_t bv_host_stream_tune(uint64_t stream, uint32_t bitrate_kbps, uint32_t max_fps);
 /* Also restores any monitor or workspace the stream borrowed. */
 int32_t bv_host_stream_stop(uint64_t stream);

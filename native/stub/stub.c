@@ -8,6 +8,7 @@
 #define FRAME_BYTES 24000
 static _Atomic uint64_t made, shown, bad, keys;
 static _Atomic int started;
+static _Atomic uint32_t limit;
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
 static void nap(uint32_t ms) { struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 }; nanosleep(&t, 0); }
 /* A test can slow the viewer (BV_STUB_DECODE_MS) or speed up the host (BV_STUB_GAP_MS). */
@@ -25,7 +26,10 @@ static _Atomic uint64_t good = UINT64_MAX; /* set by recover, taken by the next 
 int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { if (!c->codecs) return BV_E_INVALID; made = 0; atomic_store(&good, UINT64_MAX); *s = 1; started = 1; return 0; }
 int32_t bv_host_stream_next(uint64_t s, uint32_t ms, bv_frame *f, uint8_t *b, size_t cap) {
   if (!started) return BV_E_GONE;
-  if (cap < FRAME_BYTES) return BV_E_SPACE;
+  /* BV_STUB_BYTES sets the size of a picture. A rate limit shrinks it, as an encoder would at 60 fps. */
+  size_t size = knob("BV_STUB_BYTES", FRAME_BYTES), most = (size_t)limit * 1000 / 8 / 60;
+  if (most && size > most) size = most;
+  if (cap < size) return BV_E_SPACE;
   uint32_t gap = knob("BV_STUB_GAP_MS", 16);
   nap(ms < gap ? ms : gap);
   memset(f, 0, sizeof *f);
@@ -33,11 +37,11 @@ int32_t bv_host_stream_next(uint64_t s, uint32_t ms, bv_frame *f, uint8_t *b, si
   uint64_t again = atomic_exchange(&good, UINT64_MAX);
   if (f->id == 1 || again == 0) f->flags = BV_FRAME_KEY;
   else f->ref_id_lo = (uint32_t)(again != UINT64_MAX ? again : f->id - 1);
-  memset(b, (int)(f->id & 255), FRAME_BYTES);
-  return (int32_t)FRAME_BYTES;
+  memset(b, (int)(f->id & 255), size);
+  return (int32_t)size;
 }
 int32_t bv_host_stream_recover(uint64_t s, uint64_t id) { atomic_store(&good, id); return 0; }
-int32_t bv_host_stream_tune(uint64_t s, uint32_t k, uint32_t f) { return 0; }
+int32_t bv_host_stream_tune(uint64_t s, uint32_t k, uint32_t f) { if (k) limit = k == UINT32_MAX ? 0 : k; fprintf(stderr, "stub host: rate %u\n", (unsigned)limit); return 0; }
 int32_t bv_host_stream_stop(uint64_t s) { started = 0; fprintf(stderr, "stub host: stopped, keys %llu\n", (unsigned long long)keys); return 0; }
 int32_t bv_host_cursor(uint64_t s, uint32_t ms, uint64_t known, bv_cursor *c, uint8_t *b, size_t cap) {
   nap(ms < 20 ? ms : 20); memset(c, 0, sizeof *c); c->serial = 5; c->visible = 1; c->width = c->height = 2; c->x = 100;
@@ -52,7 +56,7 @@ int32_t bv_view_codecs(void) { return BV_CODEC_H264; }
 int32_t bv_view_open(const bv_view_config *c, const uint8_t *t, size_t n, uint64_t *v) { *v = 9; return 0; }
 int32_t bv_view_submit(uint64_t v, const bv_frame *f, const uint8_t *d, size_t n) {
   nap(knob("BV_STUB_DECODE_MS", 0));
-  if (n != FRAME_BYTES || d[0] != (f->id & 255) || d[n - 1] != (f->id & 255)) bad++;
+  if ((n != FRAME_BYTES && !getenv("BV_STUB_BYTES")) || d[0] != (f->id & 255) || d[n - 1] != (f->id & 255)) bad++;
   shown = f->id; return 0;
 }
 /* Sends one key per poll, and closes after BV_STUB_FRAMES frames. */

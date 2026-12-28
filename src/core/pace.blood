@@ -4,13 +4,14 @@
 /// needs per picture. Enough to fill that trip plus a little slack keeps it busy without a growing queue.
 namespace bloodvnc.core
 
-priv struct Flight { id: u64, at: u64, done: u64 }
+priv struct Flight { id: u64, at: u64, done: u64, size: u64 }
 
 /// Pictures sent and not yet shown.
 pub struct Pace {
     priv waiting: Vec<Flight>, priv done: u64,
     priv best: u64, priv best_at: u64, priv each: u64,
-    priv prompt: bool, priv forced: bool, priv drain: bool, priv moved: u64
+    priv prompt: bool, priv forced: bool, priv drain: bool, priv moved: u64,
+    priv trip: u64, priv kbps: u64, priv want: u64, priv late: u64, priv speed: u64, priv slow: bool, priv calm: u64, priv hold: u64
 }
 
 const SLACK_NS: u64 = 20_000_000
@@ -23,20 +24,33 @@ const MEASURE_NS: u64 = 5_000_000_000
 /// TCP loses nothing, so only a long silence means the viewer needs a fresh start.
 const STUCK_NS: u64 = 3_000_000_000
 
+/// A picture that needs this long on the network is too big for it. Below that, quality stays as it is.
+const LATE_NS: u64 = 80_000_000
+const VERY_LATE_NS: u64 = 300_000_000
+/// How long all must be well before pictures may grow again. It doubles each time that turns out to be too much.
+const HOLD_NS: u64 = 3_000_000_000
+const HOLD_MAX_NS: u64 = 48_000_000_000
+/// Smaller pictures say little about the network's speed.
+const TELLING: u64 = 20_000
+const KBPS_MIN: u64 = 1_500
+const KBPS_FREE: u64 = 150_000
+
 pub fn pace() -> Pace {
-    Pace { waiting: [], done: 0, best: 0, best_at: 0, each: 0, prompt: false, forced: false, drain: false, moved: 0 }
+    Pace { waiting: [], done: 0, best: 0, best_at: 0, each: 0, prompt: false, forced: false, drain: false, moved: 0,
+        trip: 0, kbps: 0, want: 0, late: 0, speed: 0, slow: false, calm: 0, hold: HOLD_NS }
 }
 
 /// Call it just before sending, because sending may block.
-pub fn pace_sent(mut p: Pace, id: u64, now: u64) {
+pub fn pace_sent(mut p: Pace, id: u64, size: u64, now: u64) {
     if p.waiting.len() == 0 { p.moved = now }
     if p.drain && p.waiting.len() == 0 { p.drain = false; p.best = 0 }
-    p.waiting.push(Flight { id, at: now, done: p.done })
+    p.waiting.push(Flight { id, at: now, done: p.done, size })
     p.forced = false
 }
 
 /// The viewer has shown picture `id`. `prompt` means it says so after every picture.
-pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, now: u64) {
+/// `spent` is how long the viewer itself needed to decode and show it.
+pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, spent: u64, now: u64) {
     p.prompt = prompt
     let before = p.waiting.len()
     let mine: Option<Flight> = .None
@@ -45,6 +59,7 @@ pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, now: u64) {
     let gone = before - p.waiting.len()
     if gone == 0 { return }
     p.done += gone
+    if mine is .Some(f) { weigh(mut p, f, spent, now) }
     p.moved = now
     if mine is .Some(f) {
         let took = std.num.max(since(now, f.at), 1)
@@ -54,6 +69,54 @@ pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, now: u64) {
             p.best_at = now
         } else if since(now, p.best_at) > MEASURE_NS { p.drain = true }
     }
+}
+
+/// The viewer's quickest round trip. Without it a far network looks like a slow one, so sizes stay as they are.
+pub fn pace_trip(mut p: Pace, trip: u64) { p.trip = trip }
+
+/// Starts over for a new stream on the same network.
+pub fn pace_again(p: Pace) -> Pace { let n = pace(); n.trip = p.trip; n }
+
+/// Judges the network by one picture: the time it took alone, without the trip, the viewer's own work, or the wait
+/// behind the one before. One pause proves nothing, so it takes a few in a row, and the quickest of them counts.
+priv fn weigh(mut p: Pace, f: Flight, spent: u64, now: u64) {
+    if !p.prompt || p.trip == 0 { return }
+    let took = std.num.max(since(now, std.num.max(f.at + p.trip, p.moved) + spent), 1)
+    if took > LATE_NS / 2 { p.calm = now }
+    if took <= LATE_NS || f.size < TELLING { p.late = 0; p.speed = 0; return }
+    p.late += if took >= VERY_LATE_NS { 2 } else { 1 }
+    p.speed = std.num.max(p.speed, f.size * 8_000_000 / took)
+    // Once the network has proved slow, back off sooner.
+    if p.late < (if p.slow { 2 } else { 4 }) { return }
+    let next = std.num.max(p.speed * 8 / 10, KBPS_MIN)
+    p.late = 0
+    p.speed = 0
+    // Pictures sent before the last change still arrive, and say nothing new.
+    if p.kbps != 0 && next >= p.kbps * 9 / 10 { return }
+    // This also counts when the limit was already lifted. Otherwise the same mistake comes back every few seconds.
+    if p.slow { p.hold = std.num.min(p.hold * 2, HOLD_MAX_NS) }
+    p.slow = true
+    p.want = next
+}
+
+/// A new limit in kbit/s for the encoder, if it needs one. `most` is the user's own limit, or 0.
+/// `.Some(0)` lifts the limit again.
+pub fn pace_rate(mut p: Pace, most: u64, now: u64) -> Option<u64> {
+    let top = if most == 0 { KBPS_FREE } else { most }
+    if p.want != 0 {
+        let next = std.num.min(p.want, top)
+        p.want = 0
+        p.kbps = next
+        p.calm = now
+        return .Some(next)
+    }
+    if p.kbps == 0 || since(now, p.calm) < p.hold { return .None }
+    p.calm = now
+    p.kbps = p.kbps * 14 / 10
+    // Bigger pictures follow, so what the last ones took says too little. Let those arrive, then send one and see.
+    p.drain = true
+    if p.kbps >= top { p.kbps = 0 }
+    .Some(p.kbps)
 }
 
 /// The viewer needs a new start, so the next picture must go out whatever is still on its way.

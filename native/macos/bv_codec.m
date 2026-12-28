@@ -31,11 +31,13 @@ static void encoded(void *ctx, void *ref, OSStatus st, VTEncodeInfoFlags fl, CMS
     [(__bridge BVEncoder *)ctx take:sb status:st dropped:(fl & kVTEncodeInfo_FrameDropped) != 0];
 }
 
+- (uint32_t)ownKbps { return (uint32_t)MIN(80000.0, MAX(4000.0, (double)_w * _h * _fps * 0.12 / 1000)); }
+
 - (instancetype)initWithWidth:(uint32_t)w height:(uint32_t)h codec:(uint32_t)codec fps:(uint32_t)fps kbps:(uint32_t)kbps {
     if (!(self = [super init])) return nil;
     _w = w, _h = h, _codec = codec, _nextId = 1, _wantKey = YES, _mu = OS_UNFAIR_LOCK_INIT;
     _fps = fps ?: 60;
-    _kbps = kbps ?: (uint32_t)MIN(80000.0, MAX(4000.0, (double)w * h * _fps * 0.12 / 1000));
+    _kbps = kbps ?: [self ownKbps];
     NSDictionary *spec = @{(id)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES,
                            (id)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES};
     OSStatus e = VTCompressionSessionCreate(NULL, (int32_t)w, (int32_t)h, codec == BV_CODEC_HEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
@@ -71,7 +73,7 @@ static void encoded(void *ctx, void *ref, OSStatus st, VTEncodeInfoFlags fl, CMS
 
 - (void)tuneKbps:(uint32_t)kbps fps:(uint32_t)fps {
     os_unfair_lock_lock(&_mu);
-    if (kbps) _kbps = kbps;
+    if (kbps) _kbps = kbps == UINT32_MAX ? [self ownKbps] : kbps;
     if (fps) _fps = fps;
     _tuned = YES;
     os_unfair_lock_unlock(&_mu);

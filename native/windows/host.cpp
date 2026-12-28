@@ -234,6 +234,8 @@ HRESULT encoder_open(Stream *s) {
   return hr;
 }
 
+static uint32_t own_kbps(const Stream *s) { return (uint32_t)((double)s->w * s->h * (s->fps > 60 ? 60 : s->fps) * .16 / 1000); }
+
 int32_t capture_open(Stream *s) {
   capture_close(s);
   if (!join_input_desktop()) return bvw_fail(BV_E_AGAIN, "Windows is showing a screen only the service can share");
@@ -300,7 +302,7 @@ int32_t capture_open(Stream *s) {
   s->resized = s->id && (w != s->w || h != s->h);
   s->w = w; s->h = h;
   s->fps = s->cfg.max_fps && s->cfg.max_fps < refresh ? s->cfg.max_fps : refresh;
-  if (!s->kbps) s->kbps = s->cfg.bitrate_kbps ? s->cfg.bitrate_kbps : (uint32_t)((double)w * h * (s->fps > 60 ? 60 : s->fps) * .16 / 1000);
+  if (!s->kbps) s->kbps = s->cfg.bitrate_kbps ? s->cfg.bitrate_kbps : own_kbps(s);
   if (SUCCEEDED(hr)) hr = encoder_open(s);
   if (FAILED(hr)) { capture_close(s); return bvw_fail(hr == E_NOTIMPL ? BV_E_UNSUPPORTED : BV_E_FAIL, "could not set up the stream", hr); }
   const float black[4] = {0, 0, 0, 1};
@@ -649,7 +651,7 @@ extern "C" int32_t bv_host_stream_next(uint64_t h, uint32_t timeout_ms, bv_frame
       if (r == BV_E_AGAIN) { Sleep(left() < 200 ? left() : 200); if (left()) continue; }
       if (r < 0) return r;
     }
-    if (LONG k = InterlockedExchange(&s->new_kbps, 0)) { s->kbps = (uint32_t)k; s->enc.bitrate(s->kbps); }
+    if (LONG k = InterlockedExchange(&s->new_kbps, 0)) { s->kbps = k < 0 ? own_kbps(s) : (uint32_t)k; s->enc.bitrate(s->kbps); }
     if (LONG f = InterlockedExchange(&s->new_fps, 0)) s->fps = (uint32_t)f;
     // Keep to the frame rate, then take whatever is newest.
     uint64_t gap = 1000000000ull / s->fps, now = bvw_now_ns();
@@ -714,7 +716,7 @@ extern "C" int32_t bv_host_stream_recover(uint64_t h, uint64_t) {
 extern "C" int32_t bv_host_stream_tune(uint64_t h, uint32_t kbps, uint32_t fps) {
   Use u(h);
   if (!u.s) return gone();
-  if (kbps) InterlockedExchange(&u.s->new_kbps, (LONG)(kbps > 500000 ? 500000 : kbps));
+  if (kbps) InterlockedExchange(&u.s->new_kbps, kbps == UINT32_MAX ? -1 : (LONG)(kbps > 500000 ? 500000 : kbps));
   if (fps) InterlockedExchange(&u.s->new_fps, (LONG)(fps > 500 ? 500 : fps));
   return 0;
 }

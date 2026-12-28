@@ -96,3 +96,13 @@ uint32_t bvw_scan_from_hid(uint32_t usage) {
   for (uint32_t i = 1; i < 0x80; i++) if (kBase[i] == usage) return i;
   return 0;
 }
+
+bool bvw_is_system() {
+  HANDLE t;
+  BYTE info[256];
+  DWORD n;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) return false;
+  bool yes = GetTokenInformation(t, TokenUser, info, sizeof info, &n) && IsWellKnownSid(((TOKEN_USER *)info)->User.Sid, WinLocalSystemSid);
+  CloseHandle(t);
+  return yes;
+}

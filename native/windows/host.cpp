@@ -816,7 +816,3 @@ extern "C" int32_t bv_host_presence(const uint8_t *who, size_t len) {
   PostMessageW(g_sign.watch, WM_BV_SIGN, 0, 0);
   return 0;
 }
-
-extern "C" int32_t bv_shell_service(int32_t action) {
-  return action ? bvw_fail(BV_E_UNSUPPORTED, "the Windows service isn't built yet") : 0;
-}

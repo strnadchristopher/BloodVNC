@@ -170,6 +170,8 @@ const wchar_t kRun[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 extern "C" int32_t bv_shell_tray_open(const uint8_t *title, size_t len) {
   if (g_tray.hwnd) return 0;
+  // Under the service we are LocalSystem. A menu there could start programs with full control of the PC.
+  if (bvw_is_system()) return bvw_fail(BV_E_UNSUPPORTED, "the service has no tray icon; the app shows its own");
   WNDCLASSEXW wc = {sizeof wc};
   wc.lpfnWndProc = tray_proc; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"BloodVNC.Tray";
   RegisterClassExW(&wc);

@@ -10,7 +10,7 @@ test "pairing goes address, code, picker" {
     bloodvnc.ui.update(mut s, .Address(" studio "))
     bloodvnc.ui.update(mut s, .Submit)
     assert s.screen is .Connecting
-    assert s.address == "studio"
+    assert s.to.address == "studio"
     bloodvnc.ui.update(mut s, .Net(.NeedCode { name: "studio" }))
     bloodvnc.ui.update(mut s, .Code("1234"))
     bloodvnc.ui.update(mut s, .Submit)
@@ -43,4 +43,61 @@ test "the map keeps offsets, including monitors left of and above zero" {
     let f = bloodvnc.ui.fit(ms, 300.0, 400.0)
     assert f.scale == 0.1 && f.w == 300.0 && f.h == 200.0
     assert f.left == -1000.0 && f.top == -500.0
+}
+
+priv fn two() -> bloodvnc.ui.State {
+    let s = bloodvnc.ui.State {}
+    let machines: Vec<bloodvnc.ui.Machine> = [
+        bloodvnc.ui.Machine { id: "a", name: "Studio", address: "192.0.2.4:4000", last: 10 }
+        bloodvnc.ui.Machine { id: "b", name: "Laptop", address: "laptop.example", last: 90 }
+        bloodvnc.ui.Machine { id: "c", address: "192.0.2.9", last: 5, favorite: true }
+    ]
+    bloodvnc.ui.update(mut s, .Net(.Recents { machines, now: 100 }))
+    s
+}
+
+test "favorites come first, then the latest used" {
+    let s = two()
+    assert s.recents[0].id == "c" && s.recents[1].id == "b" && s.recents[2].id == "a"
+}
+
+test "typing narrows the list, and a full name opens the saved machine with its port" {
+    let s = two()
+    bloodvnc.ui.update(mut s, .Address("stu"))
+    assert matching(s).len() == 1
+    bloodvnc.ui.update(mut s, .Address("studio"))
+    bloodvnc.ui.update(mut s, .Submit)
+    assert s.to.id == "a" && s.to.address == "192.0.2.4:4000" && s.host == "Studio"
+}
+
+test "a changed key gets its own warning, not a code field" {
+    let s = two()
+    bloodvnc.ui.update(mut s, .Pick(1))
+    bloodvnc.ui.update(mut s, .Net(.Failed { why: .KeyChanged }))
+    assert s.screen is .Changed
+    bloodvnc.ui.update(mut s, .Repair)
+    assert s.screen is .Pair && s.to.id == "b"
+}
+
+test "forgetting asks first, and Escape only takes back the question" {
+    let s = two()
+    bloodvnc.ui.update(mut s, .Edit(1))
+    bloodvnc.ui.update(mut s, .Forget)
+    assert s.out.len() == 0
+    bloodvnc.ui.update(mut s, .Back)
+    assert s.screen is .Edit && !s.forgetting
+    bloodvnc.ui.update(mut s, .Forget)
+    bloodvnc.ui.update(mut s, .Forget)
+    assert s.out.len() == 1
+}
+
+test "pressing Save twice saves once, and a failure lets it be tried again" {
+    let s = two()
+    bloodvnc.ui.update(mut s, .Edit(1))
+    bloodvnc.ui.update(mut s, .Submit)
+    bloodvnc.ui.update(mut s, .Submit)
+    assert s.out.len() == 1
+    bloodvnc.ui.update(mut s, .Net(.Failed { why: .SaveFailed }))
+    bloodvnc.ui.update(mut s, .Submit)
+    assert s.out.len() == 2
 }

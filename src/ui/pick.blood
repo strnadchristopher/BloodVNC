@@ -56,7 +56,7 @@ priv fn pick(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
         return
     }
     let room_w = v.width() - EDGE * 2.0
-    let room_h = v.height() * 0.42
+    let room_h = v.height() * 0.38
     let f = fit(s.monitors, room_w, room_h)
     v.row("map-row", ui.Box { justify: .Center }) { mut v =>
         v.stack("map", ui.Box { w: .Fixed { pt: f.w }, h: .Fixed { pt: f.h } }) { mut v =>
@@ -70,29 +70,32 @@ priv fn pick(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
                     })
                     let label = monitor_label(s, m)
                     v.button_box("open", label, .Fixed { pt: m.width * f.scale - 6.0 }, .Fixed { pt: m.height * f.scale - 6.0 }, tile, .Open(.Monitor(m.id)))
+                    v.on_key(.Down, ui.Mods {}, .Row { at: 0, part: "hit", top: 0.0 })
                 }
             }
         }
     }
-    let hidden: Vec<u64> = []
-    for i in 0..s.workspaces.len() { if !s.workspaces[i].visible { hidden.push(i) } }
-    v.scroll("rest", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-        if hidden.len() > 0 { words(mut v, "label", "Not on a monitor", SMALL, ui.FACE_REGULAR, l.quiet) }
-        for i in 0..hidden.len() {
-            let w = s.workspaces[hidden[i]].clone()
-            v.stack_ix(i, ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
-                let hit = v.style(ui.Style {
-                    pad: ui.Insets.xy(16.0, 14.0), radius: 10.0, corners: .Squircle
-                    bg: .Some(l.raised), hover_bg: .Some(l.hover), pressed_bg: .Some(l.press)
-                    color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_SEMIBOLD)
-                })
-                v.button_box("open", w.name, .Fill, .Fill, hit, .Open(.Workspace(w.id)))
-                v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 56.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
-                    v.decorative()
-                    words(mut v, "title", w.title, SMALL, ui.FACE_REGULAR, l.quiet)
-                }
+    if s.monitors.len() > 1 { v.row("both", ui.Box { justify: .Center }) { mut v => quiet_button(mut v, "all", "Open every monitor", l, .Open(.Desktop)) } }
+    let away = hidden(s)
+    if away.len() == 0 { return }
+    words(mut v, "label", "Not on a monitor", SMALL, ui.FACE_REGULAR, l.quiet)
+    let room = v.height() - EDGE * 2.0 - 34.0 - f.h - 18.0 - 24.0 * 3.0 - (if s.monitors.len() > 1 { 58.0 } else { 0.0 })
+    rows(mut v, s, l, away.len(), 56.0, room) { mut v, at, top =>
+        let w = s.workspaces[away[at]].clone()
+        v.stack_at("row", away[at], ui.Box { h: .Fixed { pt: 56.0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 12.0, bottom: 8.0 } }) { mut v =>
+            let hit = v.style(ui.Style {
+                pad: ui.Insets.xy(16.0, 14.0), radius: 10.0, corners: .Squircle
+                bg: .Some(l.raised), hover_bg: .Some(l.hover), pressed_bg: .Some(l.press)
+                color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_SEMIBOLD)
+            })
+            v.button_box("hit", w.name, .Fill, .Fill, hit, .Open(.Workspace(w.id)))
+            step(mut v, at, "hit", top)
+            if at > 0 { v.on_key(.Tab, ui.Mods { shift: true }, .Row { at: at - 1, part: "hit", top }) }
+            if at + 1 < away.len() { v.on_key(.Tab, ui.Mods {}, .Row { at: at + 1, part: "hit", top }) }
+            v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 56.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                words(mut v, "title", short(mut v, w.title, v.vp().w - 156.0, ui.Font.sized(SMALL, ui.FACE_REGULAR)), SMALL, ui.FACE_REGULAR, l.quiet)
             }
         }
     }
-    if s.monitors.len() > 1 { main_button(mut v, "all", "Open every monitor", l, true, .Open(.Desktop)) }
 }

@@ -36,10 +36,27 @@ pub fn place(typed: str) -> Option<Place> {
 pub fn trouble_of(code: u8) -> Option<bloodvnc.ui.Trouble> {
     match code {
         10 => .Some(.Unreachable),
-        11 | 12 => .None,
+        11 => .Some(.KeyChanged),
+        12 => .None,
         13 => .Some(.WrongCode),
         _ => .Some(.Dropped),
     }
+}
+
+/// One line of `hosts --json`. A plain line is an older list: just an address.
+pub fn saved(line: str) -> Option<bloodvnc.ui.Machine> {
+    if !std.text.starts_with(line, "{") { return .Some(bloodvnc.ui.Machine { address: line.clone() }) }
+    try {
+        let c = std.json.Cursor.new(std.bytes.of_str(line))
+        let host = c.str_or("address", "")?
+        let port = c.i64_or("port", 47820)?
+        let name = c.str_or("name", "")?
+        let last = c.i64_or("last", 0)?
+        .Some(bloodvnc.ui.Machine {
+            id: c.str_or("id", "")?, name: if name == host { "" } else { name }, address: if port == 47820 { host } else { "$host:$port" }
+            favorite: c.bool_or("favorite", false)?, last: if last > 0 { last.to_u64() } else { 0 }
+        })
+    } catch { _ => .None }
 }
 
 /// Reads `bv_host_sessions` JSON.

@@ -38,6 +38,7 @@ pub fn look(light: bool) -> bloodvnc.ui.Look {
 }
 
 pub const EDGE: f32 = 32.0
+pub const ROW: f32 = 64.0
 pub const SMALL: f32 = 13.0
 pub const BODY: f32 = 15.0
 pub const LARGE: f32 = 20.0

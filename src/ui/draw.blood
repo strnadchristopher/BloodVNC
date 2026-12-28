@@ -10,6 +10,8 @@ pub fn draw(s: bloodvnc.ui.State, mut v: ui.View<bloodvnc.ui.Msg>) {
             .Connecting => connecting(mut v, s, l)
             .Pair => pair(mut v, s, l)
             .Pick => pick(mut v, s, l)
+            .Edit => edit(mut v, s, l)
+            .Changed => changed(mut v, s, l)
         }
         // While someone is connected this stays visible on every screen.
         if s.screen is .Home || s.peers.len() > 0 { share(mut v, s, l) }
@@ -26,6 +28,8 @@ pub fn trouble_text(t: bloodvnc.ui.Trouble, host: str) -> str {
         .CodeExpired => "That code ran out. Enter the new one on $host."
         .TooManyTries => "Too many tries. Wait a minute, then try again."
         .Dropped => "Lost the connection to $host."
+        .KeyChanged => "A different computer answered as $host."
+        .SaveFailed => "Couldn't save that. Try again."
         .ShareFailed => "Couldn't start sharing."
     }
 }
@@ -39,38 +43,183 @@ priv fn field_style(mut v: ui.View<bloodvnc.ui.Msg>, key: str, l: bloodvnc.ui.Lo
 }
 
 priv fn home(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
-    v.key(.Enter, ui.Mods {}, .Submit)
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Add)
     v.col("connect", ui.Box { gap: 12.0 }) { mut v =>
         let spec = field_style(mut v, "address", l, LARGE, ui.FACE_REGULAR)
         v.field("address", "Name or address", s.address, spec) { move text => Msg.Address(move text) }
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+        v.on_key(.Down, ui.Mods {}, .Row { at: 0, part: "hit", top: 0.0 })
         if !(s.trouble is .None | .ShareFailed) {
             v.row("trouble", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 v.text_box("why", trouble_text(s.trouble, s.host), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(SMALL, ui.FACE_REGULAR), color: .Some(l.text) }))
                 v.describe_live_polite()
                 if s.trouble is .Unreachable | .Dropped | .TooManyTries {
-                    quiet_button(mut v, "again", if s.trouble is .Dropped { "Reconnect" } else { "Try again" }, l, .Submit)
+                    quiet_button(mut v, "again", if s.trouble is .Dropped { "Reconnect" } else { "Try again" }, l, .Again)
                 }
             }
         }
     }
-    v.scroll("recents", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-        for i in 0..s.recents.len() {
-            v.stack_ix(i, ui.Box { h: .Fixed { pt: 48.0 } }) { mut v =>
-                let hit = v.style(ui.Style {
-                    pad: ui.Insets { left: 16.0, top: 14.0, right: 160.0, bottom: 14.0 }, radius: 10.0, corners: .Squircle
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(l.raised), pressed_bg: .Some(l.hover)
-                    color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_MEDIUM)
-                })
-                v.button_box("hit", s.recents[i].name, .Fill, .Fill, hit, .Pick(i))
-                if s.recents[i].name != s.recents[i].address {
-                    v.row("over", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                        v.decorative()
-                        v.space()
-                        words(mut v, "address", s.recents[i].address, SMALL, ui.FACE_REGULAR, l.quiet)
-                    }
+    let shown = matching(s)
+    v.row("over-list", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        words(mut v, "title", "Computers", SMALL, ui.FACE_REGULAR, l.quiet)
+        v.describe_heading()
+        v.space()
+        quiet_button(mut v, "add", "Add", l, .Add)
+    }
+    let side: f32 = if s.sharing { 57.0 + s.share_addresses.len().to_f32() * 32.0 + (if s.share_code.len() > 0 { 40.0 } else { 0.0 }) + s.peers.len().to_f32() * 48.0 } else { 57.0 }
+    let room = v.height() - EDGE * 2.0 - 56.0 - 32.0 - 24.0 * 3.0 - side - (if s.trouble is .None | .ShareFailed { 0.0 } else { 44.0 })
+    rows(mut v, s, l, shown.len(), ROW, room) { mut v, at, top => machine(mut v, s, l, shown[at], at, at + 1 == shown.len(), top) }
+}
+
+/// A list that keeps the row under the keyboard in sight and shows where it stands.
+priv fn rows(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look, n: u64, pitch: f32, room: f32, body: |mut ui.View<bloodvnc.ui.Msg>, u64, f32| -> ()) {
+    let all = n.to_f32() * pitch
+    let most: f32 = if all > room { all - room } else { 0.0 }
+    let top = s.top
+    if s.keep is .Some(k) {
+        let y = k.to_f32() * pitch
+        if y < top { top = y }
+        if y + pitch > top + room { top = y + pitch - room }
+    }
+    top = std.num.clamp(top, 0.0, most)
+    let heights = Vec.filled<i64>(n, ui.engine.units(pitch))
+    let track = ui.VList.from(n + 1, 0, heights, Vec.filled<bool>(n, false), room, 0.0)
+    let _ = track.scroll_to(ui.engine.units(top))
+    let at = track.shown()
+    v.stack("rows", ui.Box { h: .Fill }) { mut v =>
+        v.list("list", ui.Box { w: .Fill, h: .Fill }, at) { mut v => for i in at.first..at.end { body(mut v, i, top) } }
+        if most > 0.0 {
+            let bar: f32 = std.num.max(room * room / all, 24.0)
+            v.col("where", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: (room - bar) * top / most, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: bar }, style: v.style(ui.Style { corners: .Capsule, bg: .Some(l.press) }) })
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Wheel { dy, .. } => .Send(Msg.Slide { top: std.num.clamp(top + dy, 0.0, most) })
+        _ => .Pass
+    } }
+}
+
+/// One saved machine: name, address and last use on the left, whether it answers and Edit on the right.
+priv fn machine(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look, i: u64, at: u64, last: bool, top: f32) {
+    let m = s.recents[i].clone()
+    v.stack_at("row", i, ui.Box { h: .Fixed { pt: ROW } }) { mut v =>
+        let hit = v.style(ui.Style {
+            pad: ui.Insets { left: 16.0, top: 12.0, right: 144.0, bottom: 32.0 }, radius: 12.0, corners: .Squircle
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(l.raised), pressed_bg: .Some(l.hover)
+            color: .Some(l.text), font: ui.Font.sized(BODY, ui.FACE_SEMIBOLD)
+        })
+        v.button_box("hit", short(mut v, called(m), v.vp().w - 240.0, ui.Font.sized(BODY, ui.FACE_SEMIBOLD)), .Fill, .Fill, hit, .Pick(i))
+        step(mut v, at, "hit", top)
+        // Tab goes through the list too, bringing rows into sight.
+        if at > 0 { v.on_key(.Tab, ui.Mods { shift: true }, .Row { at: at - 1, part: if m.id == "" { "hit" } else { "edit" }, top }) }
+        if m.id == "" && !last { v.on_key(.Tab, ui.Mods {}, .Row { at: at + 1, part: "hit", top }) }
+        v.on_key(.Char { ch: 101 }, ui.Mods { cmd: true }, .Edit(i))
+        v.row("under", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v =>
+            v.decorative()
+            let line = if m.name == "" || m.name == m.address { ago(s.now, m.last) } else { "${m.address}, ${ago(s.now, m.last)}" }
+            words(mut v, "line", short(mut v, line, v.vp().w - 208.0, ui.Font.sized(SMALL, ui.FACE_REGULAR)), SMALL, ui.FACE_REGULAR, l.quiet)
+        }
+        v.row("side", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: 0.0, top: 0.0, right: if m.id == "" { 16.0 } else { 64.0 }, bottom: 0.0 } }) { mut v =>
+            v.decorative()
+            v.space()
+            if m.online is .Yes {
+                v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { corners: .Circle, bg: .Some(l.text) }) })
+                words(mut v, "is", "Online", SMALL, ui.FACE_REGULAR, l.text)
+            } else if m.online is .No { words(mut v, "is", "Offline", SMALL, ui.FACE_REGULAR, l.quiet) }
+        }
+        if m.id != "" {
+            v.row("edge", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                v.space()
+                quiet_button(mut v, "edit", "Edit", l, .Edit(i))
+                step(mut v, at, "edit", top)
+                if !last { v.on_key(.Tab, ui.Mods {}, .Row { at: at + 1, part: "hit", top }) }
+            }
+        }
+    }
+}
+
+/// Up and Down from one row's button to the next. Up from the first goes back to the field.
+priv fn step(mut v: ui.View<bloodvnc.ui.Msg>, at: u64, part: str, top: f32) {
+    v.on_key(.Down, ui.Mods {}, .Row { at: at + 1, part: part.clone(), top })
+    v.on_key(.Up, ui.Mods {}, if at == 0 { Msg.Field } else { Msg.Row { at: at - 1, part: part.clone(), top } })
+}
+
+/// Cuts text that would run into what stands beside it.
+priv fn short(mut v: ui.View<bloodvnc.ui.Msg>, text: str, room: f32, font: ui.Font) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let n = text.len()
+    while n > 1 {
+        n -= 1
+        if (text.byte(n) & 0xc0) == 0x80 { continue }
+        let cut = "${text[0..n]}…"
+        if v.measure_text(cut, font) <= room { return cut }
+    }
+    "…"
+}
+
+priv fn edit(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.key(.Escape, ui.Mods {}, .Back)
+    let d = s.draft.clone()
+    v.col("edit", ui.Box { h: .Fill, gap: 24.0 }) { mut v =>
+        words(mut v, "title", if d.id == "" { "Add a computer" } else { short(mut v, s_name(s), v.vp().w - EDGE * 2.0, ui.Font.sized(HUGE, ui.FACE_SEMIBOLD)) }, HUGE, ui.FACE_SEMIBOLD, l.text)
+        v.describe_heading()
+        // Named directly, not inside another group, so the keyboard can be sent to either.
+        let name = field_style(mut v, "name", l, BODY, ui.FACE_REGULAR)
+        v.field("name", if d.id == "" { "Name (optional)" } else { "Name" }, d.name, name) { move text => Msg.Name(move text) }
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+        let place = field_style(mut v, "address", l, BODY, ui.FACE_REGULAR)
+        v.field("address", "Address", d.address, place) { move text => Msg.Place(move text) }
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+        if s.trouble is .BadAddress | .SaveFailed {
+            v.text_box("why", trouble_text(s.trouble, s.host), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(SMALL, ui.FACE_REGULAR), color: .Some(l.text) }))
+            v.describe_live_polite()
+        }
+        v.col("top", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v => switch_row(mut v, "favorite", "Keep at the top", d.favorite, l, .ToggleFavorite) }
+        main_button(mut v, "save", "Save", l, d.address.trim().len() > 0 && !s.saving, .Submit)
+        v.space()
+        if s.forgetting {
+            v.col("sure", ui.Box { gap: 12.0 }) { mut v =>
+                v.text_box("ask", "Forget ${s_name(s)}? You'll need a new code to connect again.", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(BODY, ui.FACE_REGULAR), color: .Some(l.text) }))
+                v.describe_live_polite()
+                v.row("both", ui.Box { gap: 8.0 }) { mut v =>
+                    quiet_button(mut v, "keep", "Keep", l, .Back)
+                    v.space()
+                    quiet_button(mut v, "forget", "Forget", l, .Forget)
+                }
+            }
+        } else {
+            v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                quiet_button(mut v, "back", "Cancel", l, .Back)
+                v.space()
+                if d.id != "" {
+                    quiet_button(mut v, "repair", "Pair again", l, .Repair)
+                    quiet_button(mut v, "forget", "Forget", l, .Forget)
                 }
             }
         }
+    }
+}
+
+/// The saved name, not the one being typed.
+priv fn s_name(s: bloodvnc.ui.State) -> str {
+    for m in s.recents { if m.id == s.draft.id { return called(m) } }
+    called(s.draft)
+}
+
+/// A saved address answered with another key. Nothing was sent to it.
+priv fn changed(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
+    v.key(.Escape, ui.Mods {}, .Back)
+    v.col("changed", ui.Box { h: .Fill, justify: .Center, gap: 24.0 }) { mut v =>
+        v.text_box("title", trouble_text(.KeyChanged, s.host), .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(HUGE, ui.FACE_SEMIBOLD), color: .Some(l.text) }))
+        v.describe_heading()
+        v.describe_live_polite()
+        v.text_box("why", "BloodVNC stopped before connecting. If you reinstalled ${s.host} or replaced it, pair again. If not, don't enter a code: something else is using its address.", .Fill, .Hug, v.style(ui.Style { font: ui.Font.sized(BODY, ui.FACE_REGULAR), color: .Some(l.quiet) }))
+        main_button(mut v, "back", "Go back", l, true, .Back)
+        v.row("foot", ui.Box { justify: .Center }) { mut v => quiet_button(mut v, "repair", "Pair again", l, .Repair) }
     }
 }
 
@@ -85,7 +234,6 @@ priv fn connecting(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: blo
 }
 
 priv fn pair(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.ui.Look) {
-    v.key(.Enter, ui.Mods {}, .Submit)
     v.key(.Escape, ui.Mods {}, .Back)
     v.col("pair", ui.Box { h: .Fill, justify: .Center, gap: 24.0 }) { mut v =>
         v.col("head", ui.Box { gap: 8.0 }) { mut v =>
@@ -97,6 +245,7 @@ priv fn pair(mut v: ui.View<bloodvnc.ui.Msg>, s: bloodvnc.ui.State, l: bloodvnc.
         }
         let spec = field_style(mut v, "code", l, LARGE, ui.FACE_MONO)
         v.field("code", "Code", spaced_code(s.code), spec) { move text => Msg.Code(move text) }
+        v.on_key(.Enter, ui.Mods {}, .Submit)
         main_button(mut v, "go", "Pair", l, s.code.len() == CODE_DIGITS, .Submit)
         v.row("foot", ui.Box { justify: .Center }) { mut v => quiet_button(mut v, "back", "Cancel", l, .Back) }
     }

@@ -1,11 +1,26 @@
 /// What the app window knows and what can happen to it. No drawing here.
 namespace bloodvnc.ui
 
-/// A machine this device has connected to before.
+/// Whether a saved machine answered when it was last asked.
+@derive(Copy, Eq)
+pub enum Online { Unknown, Yes, No }
+
+/// A saved machine.
 pub struct Machine {
-    pub name: str
-    pub address: str
+    /// Empty for one that isn't saved yet.
+    pub id: str = ""
+    /// Empty when it goes by its address.
+    pub name: str = ""
+    /// As typed, with a port when it isn't the usual one.
+    pub address: str = ""
+    pub favorite: bool = false
+    /// When it last connected, in Unix seconds. 0 means never.
+    pub last: u64 = 0
+    pub online: bloodvnc.ui.Online = bloodvnc.ui.Online.Unknown
 }
+
+/// What to call a machine on screen.
+pub fn called(m: bloodvnc.ui.Machine) -> str { if m.name == "" { m.address.clone() } else { m.name.clone() } }
 
 /// Position and size are what a person sees, after rotation.
 pub struct Monitor {
@@ -32,10 +47,19 @@ pub struct Peer {
 }
 
 @derive(Copy, Eq)
-pub enum Screen { Home, Connecting, Pair, Pick }
+pub enum Screen {
+    Home
+    Connecting
+    Pair
+    Pick
+    /// Adding or changing a saved machine.
+    Edit
+    /// Another machine answered at a saved address.
+    Changed
+}
 
 @derive(Copy, Eq)
-pub enum Trouble { None, BadAddress, Unreachable, WrongCode, CodeExpired, TooManyTries, Dropped, ShareFailed }
+pub enum Trouble { None, BadAddress, Unreachable, WrongCode, CodeExpired, TooManyTries, Dropped, KeyChanged, SaveFailed, ShareFailed }
 
 /// `Asleep` covers a machine whose displays are off.
 @derive(Copy, Eq)
@@ -52,7 +76,12 @@ pub enum Target {
 
 /// Work for the caller of `update`, in order.
 pub enum Request {
-    Connect { address: str }
+    /// By `id` when it is saved, by address otherwise.
+    Connect { to: bloodvnc.ui.Machine }
+    Save { machine: bloodvnc.ui.Machine }
+    Forget { id: str }
+    /// Ask which saved machines answer.
+    Look
     Pair { code: str }
     Cancel
     Open { target: bloodvnc.ui.Target }
@@ -67,7 +96,9 @@ pub enum Net {
     Connected { name: str }
     Sessions { state: bloodvnc.ui.Session, monitors: Vec<bloodvnc.ui.Monitor>, workspaces: Vec<bloodvnc.ui.Workspace> }
     Failed { why: bloodvnc.ui.Trouble }
-    Recents { machines: Vec<bloodvnc.ui.Machine> }
+    Recents { machines: Vec<bloodvnc.ui.Machine>, now: u64 }
+    Seen { id: str, online: bool }
+    Saved { id: str }
     Sharing { on: bool, addresses: Vec<str>, code: str }
     Peers { peers: Vec<bloodvnc.ui.Peer> }
 }
@@ -77,6 +108,22 @@ pub enum Msg {
     Code(str)
     Submit
     Pick(u64)
+    /// Tries the same machine again.
+    Again
+    Add
+    Edit(u64)
+    Name(str)
+    Place(str)
+    ToggleFavorite
+    /// The first asks, the second does it.
+    Forget
+    /// Go through pairing again.
+    Repair
+    /// Moves the keyboard to a part of a row, or back to the field. `top` is where the list stands now.
+    Row { at: u64, part: str, top: f32 }
+    Field
+    /// The list was scrolled to `top`.
+    Slide { top: f32 }
     Back
     Open(bloodvnc.ui.Target)
     Disconnect
@@ -103,7 +150,20 @@ pub struct State {
     pub code: str = ""
     /// The other machine's own name, once known; its address until then.
     pub host: str = ""
+    /// Where the current connection goes.
+    pub to: bloodvnc.ui.Machine = bloodvnc.ui.Machine {}
+    /// Saved machines: favorites first, then the latest used.
     pub recents: Vec<bloodvnc.ui.Machine> = []
+    pub now: u64 = 0
+    pub draft: bloodvnc.ui.Machine = bloodvnc.ui.Machine {}
+    pub forgetting: bool = false
+    /// A save or a forget is under way. A second press must not cut it short.
+    pub saving: bool = false
+    /// Where the keyboard should go next.
+    pub aim: ui.Id = ui.Id.none()
+    /// How far the screen's list is scrolled, and the row that has to be in sight.
+    pub top: f32 = 0.0
+    pub keep: Option<u64> = Option.None
     pub session: bloodvnc.ui.Session = bloodvnc.ui.Session.Ready
     pub monitors: Vec<bloodvnc.ui.Monitor> = []
     pub workspaces: Vec<bloodvnc.ui.Workspace> = []
@@ -139,24 +199,77 @@ pub fn typing_place(s: bloodvnc.ui.State) -> ui.Id {
     match s.screen {
         .Home => ui.key("root").child("connect").child("address")
         .Pair => ui.key("root").child("pair").child("code")
+        .Edit => ui.key("root").child("edit").child(if s.draft.id == "" { "address" } else { "name" })
+        .Pick => if s.session is .Ready { ui.key("root").child("map-row").child("map").child("place").index(0).child("open") } else { ui.key("root").child("away").child("go") }
+        .Changed => ui.key("root").child("changed").child("back")
         _ => ui.Id.none()
     }
 }
 
-priv fn start(mut s: bloodvnc.ui.State, address: str) {
-    let a = address.trim()
-    if a.len() == 0 { return }
-    s.address = a.clone()
-    s.host = a.clone()
+/// Which saved machines the typed text fits. All of them while nothing is typed.
+pub fn matching(s: bloodvnc.ui.State) -> Vec<u64> {
+    let want = std.text.ascii_lower_str(s.address.trim())
+    let out: Vec<u64> = []
+    for i in 0..s.recents.len() {
+        let m = s.recents[i].clone()
+        if want == "" || std.text.contains(std.text.ascii_lower_str(m.name), want) || std.text.contains(std.text.ascii_lower_str(m.address), want) { out.push(i) }
+    }
+    out
+}
+
+/// How long ago, in the largest whole unit.
+pub fn ago(now: u64, then: u64) -> str {
+    if then == 0 { return "Never connected" }
+    let s: u64 = if now > then { now - then } else { 0 }
+    let (n, unit) = if s < 60 { return "Just now" } else if s < 3600 { (s / 60, "minute") } else if s < 86400 { (s / 3600, "hour") } else if s < 2592000 { (s / 86400, "day") } else if s < 31536000 { (s / 2592000, "month") } else { (s / 31536000, "year") }
+    if n == 1 { "1 $unit ago" } else { "$n ${unit}s ago" }
+}
+
+/// Workspaces that no monitor is showing.
+pub fn hidden(s: bloodvnc.ui.State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.workspaces.len() { if !s.workspaces[i].visible { out.push(i) } }
+    out
+}
+
+priv fn aim_row(mut s: bloodvnc.ui.State, at: u64, part: str) {
+    // Rows are named by what they hold, so typing doesn't move the keyboard off one.
+    let rows = if s.screen is .Pick { hidden(s) } else { matching(s) }
+    if rows.len() == 0 { return }
+    let n = if at < rows.len() { at } else { rows.len() - 1 }
+    s.aim = ui.key("root").child("rows").child("list").child("row").index(rows[n])
+    s.aim = if part == "edit" { s.aim.child("edge").child("edit") } else { s.aim.child(part) }
+    s.keep = .Some(n)
+}
+
+/// Sends the keyboard where `update` decided. Call it after every `update`.
+pub fn settle(mut s: bloodvnc.ui.State, mut c: ui.Cmds<bloodvnc.ui.Msg>) {
+    if !s.aim.is_none() { c.focus(s.aim); s.aim = ui.Id.none() }
+}
+
+priv fn go(mut s: bloodvnc.ui.State, to: bloodvnc.ui.Machine) {
+    s.to = to.clone()
+    s.host = called(to)
     s.code = ""
     s.trouble = .None
     s.screen = .Connecting
-    s.out.push(.Connect { address: move a })
+    s.out.push(.Connect { to: to.clone() })
+}
+
+/// What was typed may be a saved name or address, or somewhere new.
+priv fn start(mut s: bloodvnc.ui.State, typed: str) {
+    let a = typed.trim()
+    if a.len() == 0 { return }
+    let low = std.text.ascii_lower_str(a)
+    for m in s.recents {
+        if std.text.ascii_lower_str(m.name) == low || std.text.ascii_lower_str(m.address) == low { go(mut s, m.clone()); return }
+    }
+    go(mut s, bloodvnc.ui.Machine { address: a.clone() })
 }
 
 pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
     match move msg {
-        .Address(text) => { s.address = move text; s.trouble = .None }
+        .Address(text) => { s.address = move text; s.trouble = .None; s.top = 0.0; s.keep = .None }
         .Code(text) => {
             s.code = clean_code(text)
             s.trouble = .None
@@ -169,16 +282,55 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
                 s.trouble = .None
                 s.screen = .Connecting
                 s.out.push(.Pair { code: s.code.clone() })
+            } else if s.screen is .Edit && !s.saving && s.draft.address.trim().len() > 0 {
+                s.trouble = .None
+                s.saving = true
+                s.out.push(.Save { machine: s.draft.clone() })
             }
         }
         .Pick(i) => {
             if i < s.recents.len() {
-                let a = s.recents[i].address.clone()
-                start(mut s, a)
+                let m = s.recents[i].clone()
+                go(mut s, m)
             }
         }
+        .Again => { let m = s.to.clone(); if m.address != "" { go(mut s, m) } }
+        .Add => {
+            // Something typed that isn't saved yet is most likely what they want to add.
+            s.draft = bloodvnc.ui.Machine { address: if matching(s).len() == 0 { s.address.clone() } else { "" } }
+            s.forgetting = false
+            s.trouble = .None
+            s.screen = .Edit
+        }
+        .Edit(i) => if i < s.recents.len() {
+            s.draft = s.recents[i].clone()
+            s.forgetting = false
+            s.trouble = .None
+            s.screen = .Edit
+        }
+        .Name(text) => s.draft.name = move text
+        .Place(text) => { s.draft.address = move text; s.trouble = .None }
+        .ToggleFavorite => s.draft.favorite = !s.draft.favorite
+        .Forget => {
+            if !s.forgetting { s.forgetting = true; s.aim = ui.key("root").child("edit").child("sure").child("both").child("keep") }
+            else if !s.saving { s.saving = true; s.out.push(.Forget { id: s.draft.id.clone() }) }
+        }
+        .Repair => {
+            if s.screen is .Edit { s.to = s.draft.clone() }
+            s.host = called(s.to)
+            s.code = ""
+            s.trouble = .None
+            s.screen = .Pair
+        }
+        .Row { at, part, top } => { s.top = top; aim_row(mut s, at, part) }
+        .Field => { s.aim = typing_place(s); s.top = 0.0; s.keep = .None }
+        .Slide { top } => { s.top = top; s.keep = .None }
         .Back => {
-            if !(s.screen is .Home) { s.out.push(.Cancel) }
+            // Leaving now would look like it was undone.
+            if s.saving { return }
+            if s.screen is .Edit && s.forgetting { s.forgetting = false; s.aim = typing_place(s); return }
+            if s.screen is .Home { s.address = ""; s.trouble = .None; return }
+            if !(s.screen is .Edit) { s.out.push(.Cancel) }
             s.screen = .Home
             s.trouble = .None
             s.code = ""
@@ -196,7 +348,7 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
         .Net(news) => hear(mut s, move news)
         .Settled => {}
         .Closed => if s.tray { s.shown = false } else { s.done = true }
-        .Show => s.shown = true
+        .Show => { s.shown = true; s.out.push(.Look) }
         .Quit => s.done = true
     }
 }
@@ -216,10 +368,13 @@ priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
         }
         .Connected { name } => if s.screen is .Connecting {
             s.host = move name
+            s.address = ""
             s.trouble = .None
             s.screen = .Pick
         }
         .Sessions { state, monitors, workspaces } => {
+            s.top = 0.0
+            s.keep = .None
             s.session = state
             s.monitors = move monitors
             s.workspaces = move workspaces
@@ -229,10 +384,26 @@ priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
             // A reply that lands after the user pressed Back is old news.
             if s.screen is .Home { return }
             s.trouble = why
+            if s.screen is .Edit { s.saving = false; return }
             s.code = ""
-            s.screen = if why is .WrongCode | .CodeExpired { .Pair } else { .Home }
+            s.screen = if why is .WrongCode | .CodeExpired { .Pair } else if why is .KeyChanged { .Changed } else { .Home }
         }
-        .Recents { machines } => s.recents = move machines
+        .Recents { machines, now } => {
+            for m in mut machines { for old in s.recents { if old.id == m.id && old.address == m.address { m.online = old.online } } }
+            std.slice.sort_by(mut machines) { a, b =>
+                if a.favorite != b.favorite { if a.favorite { std.Ordering.Less } else { std.Ordering.Greater } } else { b.last.cmp(a.last) }
+            }
+            s.recents = move machines
+            s.now = now
+        }
+        .Seen { id, online } => for m in mut s.recents { if m.id == id { m.online = if online { .Yes } else { .No } } }
+        .Saved { id } => if s.screen is .Edit {
+            s.saving = false
+            s.screen = .Home
+            s.address = ""
+            s.trouble = .None
+            for i in 0..s.recents.len() { if s.recents[i].id == id { aim_row(mut s, i, "hit") } }
+        }
         .Sharing { on, addresses, code } => {
             s.share_busy = false
             s.sharing = on

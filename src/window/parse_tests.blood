@@ -38,3 +38,10 @@ test "closing hides the window only when the tray can bring it back" {
     bloodvnc.ui.update(mut s, .Closed)
     assert s.done
 }
+
+test "a saved machine keeps an unusual port, and the old plain list still reads" {
+    let m = saved("{\"id\":\"7\",\"name\":\"Studio\",\"address\":\"192.0.2.4\",\"port\":4000,\"favorite\":true,\"last\":12,\"paired\":true}") ?? bloodvnc.ui.Machine {}
+    assert m.id == "7" && m.name == "Studio" && m.address == "192.0.2.4:4000" && m.favorite && m.last == 12
+    let old = saved("studio.example") ?? bloodvnc.ui.Machine {}
+    assert old.id == "" && old.address == "studio.example"
+}

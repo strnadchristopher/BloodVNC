@@ -39,6 +39,24 @@ static void click(NSEventType type, double fx, double fy) {
     [NSApp postEvent:[NSEvent mouseEventWithType:type location:NSMakePoint(z.width * fx, z.height * (1 - fy)) modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                                     windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1] atStart:NO];
 }
+// On the bar: points right of the middle and down from the top edge.
+static void bar(NSEventType type, double dx, double y) {
+    NSSize z = win().contentView.bounds.size;
+    click(type, 0.5 + dx / z.width, y / z.height);
+}
+static void press(double dx) { bar(NSEventTypeLeftMouseDown, dx, 20), bar(NSEventTypeLeftMouseUp, dx, 20); }
+// Full screen would take over the desktop of whoever is using this Mac, so the window only says it changed.
+static BOOL full;
+static IMP g_mask;
+static NSWindowStyleMask mask(NSWindow *w, SEL s) { return ((NSWindowStyleMask (*)(id, SEL))g_mask)(w, s) | (full ? NSWindowStyleMaskFullScreen : 0); }
+static void turned(NSWindow *w, SEL s, id sender) {
+    full = !full;
+    SAY("the window was asked to %s full screen", full ? "enter" : "leave");
+    id<NSWindowDelegate> d = w.delegate;
+    NSNotification *n = [NSNotification notificationWithName:@"test" object:w];
+    if (full) [d windowWillEnterFullScreen:n], [d windowDidEnterFullScreen:n];
+    else [d windowWillExitFullScreen:n], [d windowDidExitFullScreen:n];
+}
 static void turn(double x, double y) {
     CGEventRef c = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointZero, kCGMouseButtonLeft);
     CGEventSetTimestamp(c, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
@@ -92,7 +110,17 @@ static void play(void) {
         at += wait;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(at * NSEC_PER_SEC)), dispatch_get_main_queue(), b);
     };
-    then(0, ^{ SAY("click, then type hello"); click(NSEventTypeMouseMoved, 0.25, 0.25); click(NSEventTypeLeftMouseDown, 0.25, 0.25); click(NSEventTypeLeftMouseUp, 0.25, 0.25); });
+    then(0, ^{ shot(@"bar-first"); });
+    then(5, ^{ shot(@"bar-handle"); SAY("rest on the handle, then point at full screen"); bar(NSEventTypeMouseMoved, 0, 3); });
+    then(0.6, ^{ bar(NSEventTypeMouseMoved, -86, 20); });
+    then(0.5, ^{ shot(@"bar-fullscreen"); press(-86); });
+    then(0.6, ^{ shot(@"bar-leave"); press(-86); });
+    then(0.5, ^{ SAY("the bar's capture button"); bar(NSEventTypeMouseMoved, 0, 20); });
+    then(0.3, ^{ press(0); });
+    then(0.6, ^{ shot(@"bar-captured"); chord(kVK_ANSI_Z); });
+    then(0.4, ^{ shot(@"bar-released"); SAY("move over the picture after the release"); });
+    for (int i = 0; i < 40; i++) then(0.01, ^{ click(NSEventTypeMouseMoved, 0.2 + i * 0.015, 0.8); });
+    then(1.5, ^{ SAY("click, then type hello"); click(NSEventTypeMouseMoved, 0.25, 0.25); click(NSEventTypeLeftMouseDown, 0.25, 0.25); click(NSEventTypeLeftMouseUp, 0.25, 0.25); });
     then(0.5, ^{ tap(kVK_ANSI_H), tap(kVK_ANSI_E), tap(kVK_ANSI_L), tap(kVK_ANSI_L), tap(kVK_ANSI_O); });
     then(0.5, ^{ shot(@"free"); });
     then(0.2, ^{ SAY("copy on the Mac"); [g_board clearContents]; [g_board setString:@"from the Mac \u2713" forType:NSPasteboardTypeString]; });
@@ -118,6 +146,8 @@ __attribute__((constructor)) static void start(void) {
     if (strcmp(getprogname(), "bloodvnc")) return;
     quiet_on();
     method_setImplementation(class_getInstanceMethod(CAMetalLayer.class, @selector(nextDrawable)), (IMP)keep_drawable);
+    method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(toggleFullScreen:)), (IMP)turned);
+    g_mask = method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(styleMask)), (IMP)mask);
     method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow)), (IMP)yes);
     method_setImplementation(class_getInstanceMethod(NSApplication.class, @selector(isActive)), (IMP)yes);
     dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());

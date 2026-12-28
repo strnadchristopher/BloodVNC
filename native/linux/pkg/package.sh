@@ -31,9 +31,12 @@ for b in bloodvnc bloodvnc-window; do strip -o "$dist/$name/$b" "build/bin/$b"; 
   section "SDL, https://libsdl.org"; cat "$deps/src/sdl/LICENSE.txt"
   section "libsodium, https://libsodium.org"; tar xzOf "$HOME"/.cache/bloodvnc-deps/libsodium-*.tar.gz --wildcards '*/LICENSE'
   section "wgpu-native, https://github.com/gfx-rs/wgpu-native (used under the MIT licence)"; cat "$here/wgpu-LICENSE"
-  section "Blood, https://github.com/anomalyco/blood"; cat "${BLOOD_HOME:-$HOME/.local/blood-0.0.25}/LICENSE"
+  section "The Rust packages inside wgpu-native"; cat "$here/wgpu-rust-licenses.txt"
+  section "Blood, https://github.com/anomalyco/blood"; cat "$blood"/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt}
+  section "Inter, https://github.com/rsms/inter (the lettering on the bar over a remote screen)"; cat third_party/Inter-OFL.txt
+  section "Wayland protocol descriptions"; for x in native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml; do echo "$(basename "$x"):"; sed -n '/<copyright>/,/<\/copyright>/p' "$x" | sed '/copyright>/d'; done
 } > "$dist/$name/THIRD-PARTY.txt"
-cp "$here"/{bloodvnc.svg,bloodvnc.desktop,install.sh} LICENSE "$dist/$name/"; chmod 755 "$dist/$name"/{bloodvnc,bloodvnc-window,install.sh}
+cp -r "$here"/{icons,bloodvnc.desktop,install.sh} LICENSE "$dist/$name/"; chmod 755 "$dist/$name"/{bloodvnc,bloodvnc-window,install.sh}
 [ ! -f THIRD_PARTY.md ] || cp THIRD_PARTY.md "$dist/$name/"
 owner=(--owner=0 --group=0 --numeric-owner --sort=name)
 tar -C "$dist" "${owner[@]}" -czf "$dist/$name.tar.gz" "$name"
@@ -41,7 +44,7 @@ tar -C "$dist" "${owner[@]}" -czf "$dist/$name.tar.gz" "$name"
 root=$dist/root; mkdir -p "$root"
 install -Dm755 -t "$root/usr/bin" "$dist/$name"/{bloodvnc,bloodvnc-window}
 install -Dm644 "$here/bloodvnc.desktop" "$root/usr/share/applications/bloodvnc.desktop"
-install -Dm644 "$here/bloodvnc.svg" "$root/usr/share/icons/hicolor/scalable/apps/bloodvnc.svg"
+(cd "$here/icons" && find . -type f -exec install -Dm644 {} "$OLDPWD/$root/usr/share/icons/hicolor/{}" \;)
 install -Dm644 -t "$root/usr/share/licenses/bloodvnc" LICENSE "$dist/$name/THIRD-PARTY.txt"
 size=$(du -sk "$root" | cut -f1); glibc=$(objdump -T "$root"/usr/bin/* | grep -o 'GLIBC_2[0-9.]*' | sort -Vu | tail -1 | cut -d_ -f2)
 
@@ -51,8 +54,8 @@ printf '%s\n' "pkgname = bloodvnc" "pkgbase = bloodvnc" "pkgver = $version-1" "p
     "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "depend = vulkan-driver" "depend = ttf-font" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
 cat > "$root/.INSTALL" <<'I'
 # The optional login-screen service runs its own copy of the program: keep it current, and take it along on removal.
-post_upgrade() { /usr/bin/bloodvnc --bv-service update || true; }
-pre_remove() { [ ! -f /etc/systemd/system/bloodvnc.service ] || /usr/bin/bloodvnc --bv-service remove || true; }
+post_upgrade() { /usr/bin/bloodvnc --bv-service update || echo "warning: the BloodVNC login-screen service was not updated and may still run the old version. Try: sudo bloodvnc --bv-service update" >&2; }
+pre_remove() { [ ! -f /etc/systemd/system/bloodvnc.service ] || /usr/bin/bloodvnc --bv-service remove || echo "warning: the BloodVNC login-screen service was not fully removed. Check: systemctl status bloodvnc.service" >&2; }
 I
 (cd "$root" && bsdtar --uid 0 --gid 0 --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256,link' -czf .MTREE .PKGINFO .INSTALL usr \
     && bsdtar --uid 0 --gid 0 -cf - .MTREE .PKGINFO .INSTALL usr) | zstd -q -19 -f -o "$dist/bloodvnc-$version-1-x86_64.pkg.tar.zst"
@@ -66,11 +69,11 @@ printf '%s\n' "Package: bloodvnc" "Version: $version" "Architecture: amd64" "Mai
 cat > "$root/DEBIAN/postinst" <<'I'
 #!/bin/sh
 # The optional login-screen service runs its own copy of the program: keep it current.
-[ "$1" != configure ] || /usr/bin/bloodvnc --bv-service update || true
+[ "$1" != configure ] || /usr/bin/bloodvnc --bv-service update || echo "warning: the BloodVNC login-screen service was not updated and may still run the old version. Try: sudo bloodvnc --bv-service update" >&2
 I
 cat > "$root/DEBIAN/prerm" <<'I'
 #!/bin/sh
-[ "$1" != remove ] || [ ! -f /etc/systemd/system/bloodvnc.service ] || /usr/bin/bloodvnc --bv-service remove || true
+[ "$1" != remove ] || [ ! -f /etc/systemd/system/bloodvnc.service ] || /usr/bin/bloodvnc --bv-service remove || echo "warning: the BloodVNC login-screen service was not fully removed. Check: systemctl status bloodvnc.service" >&2
 I
 chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/prerm"
 dpkg-deb -Zxz --root-owner-group --build "$root" "$dist/bloodvnc_${version}_amd64.deb" >/dev/null

@@ -11,7 +11,7 @@ int main(int c, char **a) {
     r = bv_clipboard_next(3000, b, sizeof b); printf("echo %d (want 0)\n", r); return 0;
   }
   printf("open %d\n", bv_shell_tray_open((const uint8_t *)"BloodVNC", 8));
-  const char *j = "{\"status\":\"connected\",\"items\":[{\"id\":7,\"text\":\"Open \\\"BloodVNC\\\"\"},{\"id\":0},{\"id\":9,\"text\":\"Quit\"}]}";
+  char j[512]; snprintf(j, sizeof j, "{\"status\":\"%s\",\"items\":[{\"id\":7,\"text\":\"Open \\\"BloodVNC\\\"\"},{\"id\":0},{\"id\":9,\"text\":\"Quit\"}]}", c > 1 ? a[1] : "connected");
   printf("set %d\n", bv_shell_tray_set((const uint8_t *)j, strlen(j))); fflush(stdout);
   for (int i = 0; i < 3; i++) { printf("chosen %d\n", bv_shell_tray_poll(5000)); fflush(stdout); }
   return bv_shell_tray_close();

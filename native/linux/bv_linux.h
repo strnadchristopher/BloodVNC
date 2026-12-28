@@ -21,6 +21,9 @@ int bv_dl_xcb(void); int bv_dl_xcb_shm(void); int bv_dl_xcb_damage(void); int bv
 int bv_dl_xcb_randr(void); int bv_dl_xcb_xtest(void); int bv_dl_xcb_xinput(void);
 int bv_dl_xkbcommon(void); int bv_dl_wayland_client(void); int bv_dl_systemd(void); int bv_dl_pipewire(void);
 
+/* sign.c: the "someone is connected" picture on X11 and layer-shell compositors. w = 0 takes it away. */
+int32_t bv_linux_sign(uint32_t w, uint32_t h, const uint8_t *bgra, size_t len);
+
 /* Every host backend exports the bv_host_* functions under its own prefix. */
 #define BV_HOST_BACKEND(p) \
   int32_t p##_host_open(void); void p##_host_close(void); \

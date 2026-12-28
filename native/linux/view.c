@@ -207,6 +207,7 @@ API int32_t bv_view_submit(uint64_t v, const bv_frame *info, const uint8_t *data
     V.dec = bvc_dec_open(V.codec == BV_CODEC_HEVC ? BVC_HEVC : BVC_H264, BVC_AUTO, NULL, err, sizeof err);
     if (!V.dec) { pthread_mutex_unlock(&V.lock); return bv_set_error(BV_E_UNSUPPORTED, "%s", err); }
   }
+  bvc_dec_expect(V.dec, info->width, info->height);
   int got = bvc_dec_packet(V.dec, data, len, (int64_t)info->id, &f);
   V.st.decode_ns = bv_now() - t0;
   if (got < 0) { V.st.dropped++; r = BV_E_AGAIN; }

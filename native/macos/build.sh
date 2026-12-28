@@ -11,6 +11,8 @@ for f in bv_common bv_codec bv_view bv_host bv_shell; do
         -Wall -Wextra -Wno-unused-parameter -ffile-prefix-map="$PWD"=. "native/macos/$f.m" -o "$out/obj/$f.o"
     objs="$objs $out/obj/$f.o"
 done
+xcrun clang -c -O2 -arch arm64 -mmacosx-version-min=15.0 -isysroot "$sdk" native/common/runtime.c -o "$out/obj/runtime.o"
+objs="$objs $out/obj/runtime.o"
 rm -f "$out/libbvnative.a"
 # shellcheck disable=SC2086
 xcrun libtool -static -o "$out/libbvnative.a" $objs

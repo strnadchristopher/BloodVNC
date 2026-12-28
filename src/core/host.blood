@@ -1,0 +1,371 @@
+/// The host: accepts devices, shows them the screen, and passes their input on.
+namespace bloodvnc.core
+
+const PAIR_LIFE_NS: u64 = 120_000_000_000
+/// A viewer pings twice a second.
+const SILENCE_NS: u64 = 6_000_000_000
+
+/// State every connection shares.
+pub struct Gate { failures: std.sync.Mutex<FailureLog>, viewing: std.sync.Atomic<u64>, next: std.sync.Atomic<u64> }
+
+pub fn gate_new() -> Gate {
+    Gate { failures: std.sync.Mutex.new(failure_log()), viewing: std.sync.Atomic.new<u64>(0), next: std.sync.Atomic.new<u64>(1) }
+}
+
+pub fn gate_drop(move g: Gate) {
+    let Gate { failures, .. } = move g
+    let _ = std.sync.Mutex.into_inner(move failures)
+}
+
+/// What the tasks of one viewing session share.
+priv struct Live {
+    tx: std.sync.Mutex<LinkTx>
+    wanted: std.sync.Mutex<Vec<StreamConfig>>
+    peer: std.sync.Mutex<Vec<std.sys.SocketAddr>>
+    alive: std.sync.Atomic<bool>
+    stream: std.sync.Atomic<u64>
+    epoch: std.sync.Atomic<u64>
+    sent: std.sync.Atomic<u64>
+    sent_at: std.sync.Atomic<u64>
+    recovered_at: std.sync.Atomic<u64>
+    heard_at: std.sync.Atomic<u64>
+}
+
+priv fn live_drop(move l: Live) {
+    let Live { tx, wanted, peer, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move tx)
+    let _ = std.sync.Mutex.into_inner(move wanted)
+    let _ = std.sync.Mutex.into_inner(move peer)
+}
+
+/// Starts a two-minute, single-use pairing code and returns it.
+pub fn pairing_open(dir: str) -> str needs { std.sys.Fs, std.sys.Clock, Sodium } fails { std.sys.IoError } {
+    let code = pairing_code()
+    std.sys.Fs.write("$dir/pairing", std.bytes.of_str("$code ${now_ns()}"))?
+    code
+}
+
+/// Takes the open pairing code, which can't be used again.
+priv fn pairing_take(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    let text = try { std.sys.Fs.read_text("$dir/pairing")? } catch { _ => return .None }
+    // No removal, no pairing: otherwise one code could be guessed at twice.
+    try { std.sys.Fs.remove("$dir/pairing")? } catch { _ => return .None }
+    if text.len() < 10 { return .None }
+    let made = try { std.num.parse_u64(text[9..text.len()])? } catch { _ => return .None }
+    let now = now_ns()
+    if now < made || now - made > PAIR_LIFE_NS { return .None }
+    .Some(text[0..8].clone())
+}
+
+pub fn now_ns() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+/// Serves one local address until the process ends.
+pub fn host_serve(g: Gate, dir: str, secret: [u8], at: std.sys.SocketAddr) needs { std.sys.Stdio, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(at, std.sys.ListenOptions {})?
+    defer shut(move listener)
+    let udp = std.sys.Net.socket(.V4, .Datagram)?
+    defer shut(move udp)
+    std.sys.Net.bind(udp, at)?
+    std.sys.Stdio.write_out("Sharing on port ${at.port()}\n")?
+    let _ = all {
+        accept_loop(g, dir, secret, listener, udp),
+        accept_loop(g, dir, secret, listener, udp),
+        accept_loop(g, dir, secret, listener, udp),
+        accept_loop(g, dir, secret, listener, udp),
+    }
+}
+
+priv fn accept_loop(g: Gate, dir: str, secret: [u8], listener: std.os.Fd, udp: std.os.Fd) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } {
+    loop {
+        let fd = try { std.sys.Net.accept(listener)? } catch { _ => { try { pause(50_000)? } catch { _ => return }; continue } }
+        defer shut(move fd)
+        let .Some(ip) = peer_ip(fd) else { continue }
+        if !address_is_local(ip) { continue }
+        let allowed = g.failures.with { mut f => may_try(mut f, ip, now_ns()) }
+        if !allowed { continue }
+        let ok = try { serve(g, dir, secret, fd, udp)?; true } catch {
+            LinkError.BadPeer => false,
+            _ => true,
+        }
+        if !ok { g.failures.with { mut f => note_failure(mut f, ip, now_ns()) } }
+    }
+}
+
+priv fn peer_ip(fd: std.os.Fd) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let bits = try { std.os.peer_addr(fd)? } catch { _ => return .None }
+    let v = zeros(16)
+    v[10] = 255
+    v[11] = 255
+    for i in 0..4 { v[12 + i] = ((bits >> (24 - i.to_u32() * 8)) & 255).to_u8() }
+    .Some(v)
+}
+
+priv fn pair_host(dir: str, fd: std.os.Fd, mut o: Opened, share: [u8]) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, Sodium } fails { LinkError } {
+    let .Some(code) = pairing_take(dir) else {
+        link_send(fd, mut o.tx, MSG_DENIED, b"No pairing code is open")?
+        fail .BadPeer
+    }
+    let p = try { pairing_start(code, o.binding)? } catch { _ => fail .Protocol }
+    let tags = try { pairing_tags(p, share, false)? } catch { _ => fail .BadPeer }
+    link_send(fd, mut o.tx, MSG_PAIR_SHARE, p.share)?
+    let m = link_recv(fd, mut o.rx, RECORD_SMALL)?
+    if m.kind != MSG_PAIR_TAG || m.body.len() < 32 || !same_bytes(m.body[0..32], tags.client) {
+        link_send(fd, mut o.tx, MSG_DENIED, b"Wrong code")?
+        fail .BadPeer
+    }
+    try { remember(dir, "devices", o.peer, clean_name(m.body[32..]))? } catch { _ => fail .Protocol }
+    link_send(fd, mut o.tx, MSG_PAIR_TAG, tags.host)?
+}
+
+priv fn admit(dir: str, secret: [u8], fd: std.os.Fd) -> Opened needs { std.sys.Net, std.sys.Fs, std.sys.Clock, Sodium } fails { LinkError } {
+    let o = link_open(fd, false, secret)?
+    let m = link_recv(fd, mut o.rx, RECORD_SMALL)?
+    if m.kind == MSG_PAIR_SHARE {
+        pair_host(dir, fd, mut o, m.body)?
+        m = link_recv(fd, mut o.rx, RECORD_SMALL)?
+    }
+    if m.kind != MSG_HELLO { fail .Protocol }
+    // This device's own key is allowed: the app window talks to its own host.
+    if !is_known(dir, "devices", o.peer) && !same_bytes(o.peer, public_key(secret)) {
+        link_send(fd, mut o.tx, MSG_DENIED, b"This device isn't paired")?
+        fail .BadPeer
+    }
+    o
+}
+
+priv fn session_list() -> Vec<u8> needs { Native } {
+    let b = zeros(256 * 1024)
+    let n = Native.sessions(mut b.items.slice_mut(0, 256 * 1024))
+    if n <= 0 { return std.bytes.of_str("{\"state\":\"asleep\",\"monitors\":[],\"workspaces\":[]}") }
+    b.truncate(n.to_u64())
+    b
+}
+
+priv fn serve(g: Gate, dir: str, secret: [u8], fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    let o = try { with_timeout(std.time.seconds(5)) { admit(dir, secret, fd)? } } catch {
+        std.tasks.Timeout { .. } => fail .Closed,
+        LinkError.BadPeer => fail .BadPeer,
+        LinkError.Closed => fail .Closed,
+        _ => fail .Protocol,
+    }
+    let session = (g.next.fetch_add(1, .Relaxed) & 0x7fffffff).to_u32()
+    let hello = std.bytes.Bytes.new()
+    hello.push_u32_le(session)
+    hello.push_bytes(session_list())
+    link_send(fd, mut o.tx, MSG_WELCOME, hello)?
+    loop {
+        let m = link_recv(fd, mut o.rx, RECORD_SMALL)?
+        if m.kind == MSG_BYE { return }
+        if m.kind == MSG_SESSIONS { link_send(fd, mut o.tx, MSG_SESSIONS, session_list())?; continue }
+        if m.kind != MSG_START { continue }
+        let .Some(cfg) = get_config(m.body) else { fail .Protocol }
+        let (_, claimed) = g.viewing.compare_exchange(0, session.to_u64(), .AcqRel, .Acquire)
+        if !claimed { link_send(fd, mut o.tx, MSG_DENIED, b"Someone else is connected")?; continue }
+        defer g.viewing.store(0, .Release)
+        watch(dir, fd, udp, session, cfg, move o)?
+        return
+    }
+}
+
+priv fn watch(dir: str, fd: std.os.Fd, udp: std.os.Fd, session: u32, cfg: StreamConfig, move o: Opened) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    let Opened { tx, rx, udp_send, udp_recv, peer, .. } = move o
+    let l = Live {
+        tx: std.sync.Mutex.new(move tx), wanted: std.sync.Mutex.new<Vec<StreamConfig>>([cfg]), peer: std.sync.Mutex.new<Vec<std.sys.SocketAddr>>([]),
+        alive: std.sync.Atomic.new(true), stream: std.sync.Atomic.new<u64>(0), epoch: std.sync.Atomic.new<u64>(0), sent: std.sync.Atomic.new<u64>(0),
+        sent_at: std.sync.Atomic.new<u64>(0), recovered_at: std.sync.Atomic.new<u64>(0), heard_at: std.sync.Atomic.new<u64>(now_ns()),
+    }
+    defer live_drop(move l)
+    let who = "Someone"
+    for k in known(dir, "devices") { if k.key == peer { who = k.name.clone() } }
+    let _ = Native.presence(std.bytes.of_str(who))
+    defer { let _ = Native.presence(b"") }
+    let _ = all {
+        host_control(l, fd, rx_copy(rx))?,
+        host_video(l, fd, udp, packet_sender(session, udp_send.clone()))?,
+        host_hello(l, udp, packet_receiver(session, udp_recv.clone()))?,
+        host_cursor(l, fd)?,
+        host_clipboard(l, fd)?,
+        host_sessions(l, fd)?,
+    }
+}
+
+priv fn say(l: Live, fd: std.os.Fd, kind: u8, body: [u8]) needs { std.sys.Net, Sodium } fails { LinkError } {
+    l.tx.with { mut tx => link_send(fd, mut tx, kind, body)? }
+}
+
+priv fn host_control(l: Live, fd: std.os.Fd, move rx: LinkRx) needs { std.sys.Net, std.sys.Clock, Sodium, Native } fails { LinkError } {
+    defer l.alive.store(false, .Release)
+    loop {
+        let m = link_recv(fd, mut rx, 1024 * 1024)?
+        let now = now_ns()
+        l.heard_at.store(now, .Relaxed)
+        let stream = l.stream.load(.Acquire)
+        match m.kind {
+            MSG_INPUT => {
+                let events = get_inputs(m.body)
+                if stream != 0 && events.len() > 0 { let _ = Native.host_input(stream, events) }
+            }
+            MSG_START => {
+                let .Some(cfg) = get_config(m.body) else { fail .Protocol }
+                l.wanted.with { mut w => w.clear(); w.push(cfg) }
+            }
+            MSG_RECOVER | MSG_ACK => {
+                let r = std.bytes.Reader.new(m.body)
+                let epoch = r.u32_le() ?? 0
+                let id = r.u64_le() ?? 0
+                if stream == 0 || epoch.to_u64() != l.epoch.load(.Acquire) { continue }
+                // An ack that stays behind means the last picture was lost and nothing followed it.
+                let lost = m.kind == MSG_RECOVER || (id < l.sent.load(.Acquire) && now - std.num.min(now, l.sent_at.load(.Relaxed)) > 150_000_000)
+                if lost && now - std.num.min(now, l.recovered_at.load(.Relaxed)) > 40_000_000 {
+                    l.recovered_at.store(now, .Relaxed)
+                    let _ = Native.stream_recover(stream, id)
+                }
+            }
+            MSG_CLIPBOARD => { let _ = Native.clipboard_set(m.body) }
+            MSG_SESSIONS => say(l, fd, MSG_SESSIONS, session_list())?,
+            MSG_PING => {
+                let b = std.bytes.Bytes.new()
+                b.push_bytes(m.body[0..std.num.min(8, m.body.len())])
+                b.push_u64_le(now_ns())
+                say(l, fd, MSG_PONG, b)?
+            }
+            MSG_BYE => fail .Closed,
+            _ => {}
+        }
+    }
+}
+
+priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd, move out: PacketSender) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer l.alive.store(false, .Release)
+    let current: Option<StreamConfig> = .None
+    let handle = [0u64]
+    defer {
+        l.stream.store(0, .Release)
+        if handle[0] != 0 { let _ = Native.stream_stop(handle[0]) }
+    }
+    let size: u64 = 2 * 1024 * 1024
+    let buf = zeros(size)
+    let began: u64 = 0
+    while l.alive.load(.Acquire) {
+        let next = l.wanted.with { mut w => { let c = if w.len() > 0 { Option.Some(w[0]) } else { Option<StreamConfig>.None }; w.clear(); c } }
+        if next is .Some(_) { current = next }
+        let .Some(cfg) = current else { fail .Protocol }
+        if next is .Some(_) || handle[0] == 0 {
+            l.stream.store(0, .Release)
+            if handle[0] != 0 { let _ = Native.stream_stop(handle[0]); handle[0] = 0 }
+            let rc = Native.stream_start(cfg, mut handle)
+            let b = std.bytes.Bytes.new()
+            if rc < 0 {
+                handle[0] = 0
+                b.push_u32_le(0)
+                b.push_str(native_error())
+                say(l, fd, MSG_STARTED, b)?
+                pause(500_000)?
+                continue
+            }
+            l.sent.store(0, .Release)
+            let epoch = l.epoch.load(.Relaxed) + 1
+            l.epoch.store(epoch, .Release)
+            l.stream.store(handle[0], .Release)
+            b.push_u32_le(epoch.to_u32())
+            say(l, fd, MSG_STARTED, b)?
+            began = now_ns()
+        }
+        let info = Frame {}
+        let n = Native.stream_next(handle[0], 100, mut info, mut buf.items.slice_mut(FRAME_HEADER, size))
+        if n == 0 { continue }
+        if n == E_SPACE && size < 32 * 1024 * 1024 { size *= 2; buf = zeros(size); continue }
+        if n == E_AGAIN { pause(50_000)?; continue }
+        if n < 0 {
+            // The target went away or changed. Open it again.
+            l.stream.store(0, .Release)
+            let _ = Native.stream_stop(handle[0])
+            handle[0] = 0
+            pause(200_000)?
+            continue
+        }
+        let head = std.bytes.Bytes.with_capacity(FRAME_HEADER)
+        put_frame(mut head, info)
+        for i in 0..FRAME_HEADER { buf[i] = head.byte(i) }
+        let blob = buf[0..FRAME_HEADER + n.to_u64()]
+        let epoch = l.epoch.load(.Relaxed).to_u32()
+        let to = l.peer.with { mut p => if p.len() > 0 { Option.Some(p[0]) } else { Option<std.sys.SocketAddr>.None } }
+        if to is .Some(addr) && fragment_count(blob.len()) <= FRAG_MAX {
+            for i in 0..fragment_count(blob.len()) {
+                // A short rest between bursts, so a big picture doesn't overrun the receiver.
+                if i > 0 && i % 64 == 0 { pause(400)? }
+                let packet = packet_seal(mut out, fragment(epoch, info.id, i, blob))
+                try { let _ = std.sys.Net.send_to(udp, addr, packet)? } catch { _ => break }
+            }
+        } else if now_ns() - began > 1_200_000_000 {
+            let b = std.bytes.Bytes.with_capacity(blob.len() + 4)
+            b.push_u32_le(epoch)
+            b.push_bytes(blob)
+            say(l, fd, MSG_VIDEO, b)?
+        } else {
+            // Give UDP a moment. The missing acknowledgement brings this picture back.
+            pause(5_000)?
+        }
+        l.sent.store(info.id, .Release)
+        l.sent_at.store(now_ns(), .Relaxed)
+    }
+    fail .Closed
+}
+
+/// Learns where to send video from packets only this session's viewer could have made.
+priv fn host_hello(l: Live, udp: std.os.Fd, move rx: PacketReceiver) needs { std.sys.Net, std.tasks.Tasks, Sodium } fails { LinkError } {
+    defer l.alive.store(false, .Release)
+    let buf = std.bytes.Bytes.new()
+    while l.alive.load(.Acquire) {
+        buf.clear()
+        let from = try { std.sys.Net.recv_from(udp, mut buf, 2048)? } catch { _ => { pause(5_000)?; continue } }
+        let body = try { packet_open(mut rx, buf)? } catch { _ => continue }
+        if body.len() < 1 || body[0] != PKT_HELLO { continue }
+        l.peer.with { mut p => p.clear(); p.push(from.addr) }
+    }
+    fail .Closed
+}
+
+priv fn host_cursor(l: Live, fd: std.os.Fd) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer l.alive.store(false, .Release)
+    let size: u64 = 512 * 512 * 4
+    let buf = zeros(size)
+    let serial: u64 = 0
+    while l.alive.load(.Acquire) {
+        let now = now_ns()
+        if now - std.num.min(now, l.heard_at.load(.Relaxed)) > SILENCE_NS { fail .Closed }
+        let stream = l.stream.load(.Acquire)
+        if stream == 0 { pause(20_000)?; continue }
+        let info = Cursor {}
+        let n = Native.host_cursor(stream, 250, serial, mut info, mut buf.items.slice_mut(0, size))
+        if n < 0 { pause(250_000)?; continue }
+        if n == 0 { continue }
+        serial = info.serial
+        let b = std.bytes.Bytes.new()
+        put_cursor(mut b, info, buf[0..if n == 1 { 0 } else { n.to_u64() }])
+        say(l, fd, MSG_CURSOR, b)?
+    }
+    fail .Closed
+}
+
+priv fn host_clipboard(l: Live, fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer l.alive.store(false, .Release)
+    let size: u64 = 1024 * 1024
+    let buf = zeros(size)
+    while l.alive.load(.Acquire) {
+        let n = Native.clipboard_next(250, mut buf.items.slice_mut(0, size))
+        if n < 0 { pause(500_000)?; continue }
+        if n > 0 { say(l, fd, MSG_CLIPBOARD, buf[0..n.to_u64()])? }
+    }
+    fail .Closed
+}
+
+priv fn host_sessions(l: Live, fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer l.alive.store(false, .Release)
+    while l.alive.load(.Acquire) {
+        let n = Native.sessions_wait(250)
+        if n < 0 { pause(500_000)?; continue }
+        if n > 0 { say(l, fd, MSG_SESSIONS, session_list())? }
+    }
+    fail .Closed
+}

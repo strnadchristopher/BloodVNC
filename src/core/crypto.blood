@@ -8,7 +8,7 @@ pub const TAG_LEN: u64 = 16
 @derive(Copy, Show)
 pub struct BadCrypto { step: u32 }
 
-pub extern service Sodium {
+pub shareable extern service Sodium {
     fn init() -> i32 = "sodium_init"
     fn random(@ptr mut out: [u8], len: std.ffi.CSize) = "randombytes_buf"
     fn sha256(@ptr mut out: [u8], @ptr data: [u8], len: u64) -> i32 = "crypto_hash_sha256"

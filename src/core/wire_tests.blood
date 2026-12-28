@@ -1,0 +1,112 @@
+namespace bloodvnc.core
+
+priv fn sample(n: u64, seed: u64) -> Vec<u8> {
+    let v = zeros(n)
+    for i in 0..n { v[i] = ((i * 31 + seed) % 251).to_u8() }
+    v
+}
+
+test "frames survive fragmenting in any order, and duplicates are ignored" {
+    for size in [1u64, FRAG_DATA - 1, FRAG_DATA, FRAG_DATA + 1, FRAG_DATA * 7 + 3] {
+        let blob = sample(size, size)
+        let n = fragment_count(size)
+        let a = assembler()
+        let out: Option<Whole> = .None
+        for k in 0..n {
+            assert out is .None
+            let i = n - 1 - k
+            out = assemble(mut a, fragment(1, 9, i, blob))
+            assert assemble(mut a, fragment(1, 9, i, blob)) is .None
+        }
+        let .Some(w) = move out else { assert false; return }
+        assert w.blob == blob
+    }
+}
+
+
+test "a lost piece never blocks newer frames, and older frames never come back" {
+    let blob = sample(FRAG_DATA * 2, 1)
+    let a = assembler()
+    assert assemble(mut a, fragment(1, 1, 0, blob)) is .None
+    assert assemble(mut a, fragment(1, 2, 0, blob)) is .None
+    assert assemble(mut a, fragment(1, 2, 1, blob)) is .Some(_)
+    assert assemble(mut a, fragment(1, 1, 1, blob)) is .None
+    // A new stream starts its ids again.
+    assert assemble(mut a, fragment(2, 1, 0, blob)) is .None
+    assert assemble(mut a, fragment(2, 1, 1, blob)) is .Some(_)
+    assert assemble(mut a, fragment(1, 7, 0, blob)) is .None
+}
+
+test "malformed pieces are ignored" {
+    let blob = sample(FRAG_DATA * 2, 1)
+    let a = assembler()
+    assert assemble(mut a, b"") is .None
+    assert assemble(mut a, zeros(17)) is .None
+    let short = fragment(1, 1, 0, blob)
+    short.truncate(100)
+    assert assemble(mut a, short) is .None
+    let far = fragment(1, 1, 0, blob)
+    far.put_u16_le(13, 9)
+    assert assemble(mut a, far) is .None
+    let huge = fragment(1, 1, 0, blob)
+    huge.put_u16_le(15, 65535)
+    assert assemble(mut a, huge) is .None
+}
+
+test "messages round-trip and bad ones are refused" {
+    let b = std.bytes.Bytes.new()
+    let c = StreamConfig { target_id: -7, target_kind: 2, flags: 1, width: 1920, height: 1200, max_fps: 60, bitrate_kbps: 9, codecs: 3, scale_milli: 1500 }
+    put_config(mut b, c)
+    let .Some(d) = get_config(b) else { assert false; return }
+    assert d.target_id == -7 && d.width == 1920 && d.scale_milli == 1500 && d.codecs == 3
+    b.put_u32_le(16, 99999)
+    assert get_config(b) is .None
+    assert get_config(b"short") is .None
+
+    let i = std.bytes.Bytes.new()
+    put_input(mut i, Input { kind: 1, x: -5, y: 65535 })
+    put_input(mut i, Input { kind: 99 })
+    let got = get_inputs(i)
+    assert got.len() == 1 && got[0].x == -5 && got[0].y == 65535
+    assert get_inputs(b"abc").len() == 0
+
+    let k = std.bytes.Bytes.new()
+    put_cursor(mut k, Cursor { serial: 3, width: 2, height: 2 }, zeros(16))
+    assert get_cursor(k) is .Some(_)
+    k.push_byte(1)
+    assert get_cursor(k) is .None
+}
+
+priv fn v4(a: u8, b: u8, c: u8, d: u8) -> Vec<u8> { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, a, b, c, d] }
+
+test "only local and Tailscale addresses are allowed by default" {
+    for ip in [v4(127, 0, 0, 1), v4(10, 1, 2, 3), v4(172, 16, 0, 1), v4(172, 31, 9, 9), v4(100, 64, 0, 1), v4(100, 127, 1, 1)] {
+        assert address_is_local(ip)
+    }
+    for ip in [v4(8, 8, 8, 8), v4(172, 32, 0, 1), v4(100, 128, 0, 1), v4(100, 63, 0, 1), v4(0, 0, 0, 0), v4(11, 0, 0, 1)] {
+        assert !address_is_local(ip)
+    }
+    let six = zeros(16)
+    assert !address_is_local(six)
+    six[15] = 1
+    assert address_is_local(six)
+    six[0] = 0x20
+    assert !address_is_local(six)
+    six[0] = 0xfd
+    assert address_is_local(six)
+}
+
+test "failures block one address after five and everyone after twenty, for a minute" {
+    let log = failure_log()
+    let start: u64 = 5_000_000_000
+    let a = v4(10, 0, 0, 1)
+    for _i in 0..5 {
+        assert may_try(mut log, a, start)
+        note_failure(mut log, a, start)
+    }
+    assert !may_try(mut log, a, start)
+    assert may_try(mut log, v4(10, 0, 0, 2), start)
+    for i in 0..15 { note_failure(mut log, v4(10, 0, 1, i.to_u8()), start) }
+    assert !may_try(mut log, v4(10, 0, 0, 3), start)
+    assert may_try(mut log, a, start + 61_000_000_000)
+}

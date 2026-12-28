@@ -1,0 +1,90 @@
+/// This device's key, the devices allowed to connect, and the hosts it knows.
+namespace bloodvnc.core
+
+pub struct Known { key: Vec<u8>, name: str }
+
+pub fn hex(data: [u8]) -> str {
+    let b = std.bytes.Bytes.new()
+    for x in data { b.push_hex(x.to_u64(), 2, .Lower) }
+    b.into_str_lossy()
+}
+
+pub fn unhex(s: str) -> Option<Vec<u8>> {
+    let b = std.bytes.Bytes.new()
+    try { let _ = b.push_hex_decoded(s)? } catch { std.Malformed { .. } => return .None }
+    .Some(b.into_vec())
+}
+
+/// A name safe to show and to keep on one line.
+pub fn clean_name(data: [u8]) -> str {
+    let b = std.bytes.Bytes.new()
+    for x in data { if x >= 32 && x < 127 && b.len() < 64 { b.push_byte(x) } }
+    if b.len() == 0 { return "Unnamed device" }
+    b.into_str_lossy()
+}
+
+pub fn data_dir() -> str needs { Native } fails { std.sys.IoError } {
+    let b = zeros(4096)
+    let n = Native.data_dir(mut b.items.slice_mut(0, 4096))
+    if n <= 0 { fail std.sys.IoError { kind: .NotFound, path: "BloodVNC data folder" } }
+    b.truncate(n.to_u64())
+    std.bytes.Bytes.from_vec(move b).into_str_lossy()
+}
+
+/// Loads this device's secret key, making it on first use.
+pub fn device_key(dir: str) -> Vec<u8> needs { std.sys.Fs, Sodium } fails { std.sys.IoError } {
+    let path = "$dir/device.key"
+    if std.sys.Fs.exists(path)? {
+        let k = std.sys.Fs.read(path)?
+        if k.len() == KEY_LEN { return k }
+        fail std.sys.IoError { kind: .Invalid, path }
+    }
+    let k = random_bytes(KEY_LEN)
+    std.sys.Fs.write("$path.new", k.clone())?
+    std.sys.Fs.rename("$path.new", path)?
+    k
+}
+
+/// Reads `devices` (who may connect here) or `hosts` (hosts this device paired with).
+pub fn known(dir: str, file: str) -> Vec<Known> needs { std.sys.Fs } {
+    let out: Vec<Known> = []
+    let text = try { std.sys.Fs.read_text("$dir/$file")? } catch { _ => return out }
+    for line in text.split("\n") {
+        if line.len() < 66 { continue }
+        let .Some(key) = unhex(line[0..64]) else { continue }
+        out.push(Known { key, name: line[65..line.len()].clone() })
+    }
+    out
+}
+
+priv fn save(dir: str, file: str, items: [Known]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    for k in items {
+        b.push_str(hex(k.key))
+        b.push_byte(32)
+        b.push_str(k.name)
+        b.push_byte(10)
+    }
+    std.sys.Fs.write("$dir/$file.new", b.into_vec())?
+    std.sys.Fs.rename("$dir/$file.new", "$dir/$file")?
+}
+
+pub fn remember(dir: str, file: str, key: [u8], name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let items = known(dir, file)
+    items.retain { k => k.key != key && (file == "devices" || k.name != name) }
+    items.push(Known { key: std.slice.to_vec(key), name: name.clone() })
+    save(dir, file, items)?
+}
+
+pub fn forget(dir: str, file: str, key: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let items = known(dir, file)
+    items.retain { k => k.key != key }
+    save(dir, file, items)?
+}
+
+pub fn is_known(dir: str, file: str, key: [u8]) -> bool needs { std.sys.Fs } {
+    for k in known(dir, file) { if k.key == key { return true } }
+    false
+}
+
+pub fn text_of(data: [u8]) -> str { std.bytes.Bytes.from_vec(std.slice.to_vec(data)).into_str_lossy() }

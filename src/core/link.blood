@@ -1,0 +1,103 @@
+/// The encrypted control connection.
+namespace bloodvnc.core
+
+pub const PORT: u16 = 47820
+const PROLOGUE: [u8; 11] = [66, 108, 111, 111, 100, 86, 78, 67, 47, 49, 0]
+const RECORD_MAX: u64 = 32 * 1024 * 1024
+/// What a peer may send before it is authorised.
+pub const RECORD_SMALL: u64 = 4096
+
+@derive(Eq, Show)
+pub enum LinkError { Closed, Refused, BadPeer, Protocol }
+
+pub struct LinkTx { priv key: Vec<u8>, priv next: u64 }
+pub struct LinkRx { priv key: Vec<u8>, priv next: u64, priv buf: std.bytes.Bytes }
+
+/// What a finished handshake gives each side.
+pub struct Opened { tx: LinkTx, rx: LinkRx, udp_send: Vec<u8>, udp_recv: Vec<u8>, binding: Vec<u8>, peer: Vec<u8> }
+
+pub struct Msg { kind: u8, body: Vec<u8> }
+
+priv fn fill(fd: std.os.Fd, mut buf: std.bytes.Bytes, want: u64) needs { std.sys.Net } fails { LinkError } {
+    while buf.len() < want {
+        let n = try { std.sys.Net.recv_upto(fd, mut buf, std.num.max(want - buf.len(), 65536))? } catch { std.sys.IoError { .. } => fail .Closed }
+        if n == 0 { fail .Closed }
+    }
+}
+
+priv fn send_all(fd: std.os.Fd, data: [u8]) needs { std.sys.Net } fails { LinkError } {
+    try { std.sys.Net.send(fd, data)? } catch { std.sys.IoError { .. } => fail .Closed }
+}
+
+priv fn send_plain(fd: std.os.Fd, data: [u8]) needs { std.sys.Net } fails { LinkError } {
+    let b = std.bytes.Bytes.with_capacity(data.len() + 2)
+    b.push_u16_le(data.len().to_u16())
+    b.push_bytes(data)
+    send_all(fd, b)?
+}
+
+priv fn recv_plain(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> Vec<u8> needs { std.sys.Net } fails { LinkError } {
+    fill(fd, mut buf, 2)?
+    let n = buf.byte(0).to_u64() + buf.byte(1).to_u64() * 256
+    if n > 512 { fail .Protocol }
+    fill(fd, mut buf, 2 + n)?
+    let out = std.slice.to_vec(buf.view_range(2, 2 + n))
+    buf.consume(2 + n)
+    out
+}
+
+/// Runs the handshake. The caller limits how long it may take.
+pub fn link_open(fd: std.os.Fd, client: bool, secret: [u8]) -> Opened needs { std.sys.Net, Sodium } fails { LinkError } {
+    let st = noise_new(client, PROLOGUE, secret)
+    let buf = std.bytes.Bytes.new()
+    let keys = try {
+        for step in 0..3 {
+            if (step % 2 == 0) == client {
+                send_plain(fd, noise_write(mut st, b"")?)?
+            } else {
+                let _ = noise_read(mut st, recv_plain(fd, mut buf)?)?
+            }
+        }
+        noise_finish(move st)?
+    } catch {
+        BadCrypto { .. } => fail .BadPeer,
+        LinkError.Closed => fail .Closed,
+        _ => fail .Protocol,
+    }
+    let SessionKeys { send, recv, udp_send, udp_recv, binding, peer, .. } = move keys
+    Opened { tx: LinkTx { key: move send, next: 0 }, rx: LinkRx { key: move recv, next: 0, buf: move buf }, udp_send, udp_recv, binding, peer }
+}
+
+pub fn link_send(fd: std.os.Fd, mut tx: LinkTx, kind: u8, body: [u8]) needs { std.sys.Net, Sodium } fails { LinkError } {
+    let plain = std.bytes.Bytes.with_capacity(body.len() + 1)
+    plain.push_byte(kind)
+    plain.push_bytes(body)
+    let sealed = seal(tx.key, tx.next, b"", plain)
+    tx.next += 1
+    let out = std.bytes.Bytes.with_capacity(sealed.len() + 4)
+    out.push_u32_le(sealed.len().to_u32())
+    out.push_bytes(sealed)
+    send_all(fd, out)?
+}
+
+/// Waits for the next message of at most `limit` bytes.
+pub fn link_recv(fd: std.os.Fd, mut rx: LinkRx, limit: u64) -> Msg needs { std.sys.Net, Sodium } fails { LinkError } {
+    fill(fd, mut rx.buf, 4)?
+    let head = std.bytes.Reader.new(rx.buf)
+    let n = (head.u32_le() ?? 0).to_u64()
+    if n < TAG_LEN + 1 || n > std.num.min(limit, RECORD_MAX) + TAG_LEN + 1 { fail .Protocol }
+    fill(fd, mut rx.buf, 4 + n)?
+    let plain = try { open(rx.key, rx.next, b"", rx.buf.view_range(4, 4 + n))? } catch { BadCrypto { .. } => fail .BadPeer }
+    rx.next += 1
+    rx.buf.consume(4 + n)
+    let kind = plain[0]
+    Msg { kind, body: std.slice.to_vec(plain[1..]) }
+}
+
+pub fn shut(move fd: std.os.Fd) needs { std.sys.Net } { try { std.sys.Net.close(move fd)? } catch { _ => {} } }
+
+pub fn pause(micros: u64) needs { std.tasks.Tasks } fails { LinkError } {
+    try { std.tasks.sleep(std.time.nanos(micros * 1000))? } catch { _ => fail .Closed }
+}
+
+pub fn rx_copy(rx: LinkRx) -> LinkRx { LinkRx { key: rx.key.clone(), next: rx.next, buf: rx.buf.clone() } }

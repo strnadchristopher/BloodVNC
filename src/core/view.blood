@@ -1,0 +1,355 @@
+/// The viewer: one remote screen in one native window.
+namespace bloodvnc.core
+
+@derive(Eq, Show)
+pub enum ViewError { Unreachable, HostChanged, NotPaired, WrongCode, Busy, Lost, Window }
+
+pub struct ViewOptions {
+    address: str
+    port: u16 = PORT
+    /// A pairing code, for the first connection.
+    code: str = ""
+    name: str = "Viewer"
+    config: StreamConfig = StreamConfig {}
+    /// Ask the host for the window's own size, and again when it changes.
+    match_window: bool = false
+    fullscreen: bool = false
+    stats: bool = false
+}
+
+pub linear struct Joined { fd: std.os.Fd, opened: Opened, session: u32, sessions: Vec<u8> }
+
+priv struct Seen {
+    tx: std.sync.Mutex<LinkTx>
+    alive: std.sync.Atomic<bool>
+    epoch: std.sync.Atomic<u64>
+    last: std.sync.Atomic<u64>
+    video: std.sync.Atomic<u64>
+    /// Host clock minus ours, and the round trip it was measured with.
+    offset: std.sync.Atomic<i64>
+    rtt: std.sync.Atomic<u64>
+    frames: std.sync.Atomic<u64>
+    bytes: std.sync.Atomic<u64>
+    age_sum: std.sync.Atomic<u64>
+    age_max: std.sync.Atomic<u64>
+    lost: std.sync.Atomic<u64>
+    asked_at: std.sync.Atomic<u64>
+}
+
+/// Connects, proves who both ends are, pairs if `code` is set, and returns the session list.
+pub fn join(dir: str, o: ViewOptions) -> Joined needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium } fails { ViewError } {
+    let secret = try { device_key(dir)? } catch { _ => fail .Lost }
+    let at = try { std.sys.SocketAddr.parse_ip(o.address, o.port)? } catch { _ => fail .Unreachable }
+    let fd = try { std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))? } catch { _ => fail .Unreachable }
+    errdefer shut(move fd)
+    let (opened, session, sessions) = try { with_timeout(std.time.seconds(10)) { greet(dir, o, secret, fd)? } } catch {
+        std.tasks.Timeout { .. } => fail .Unreachable,
+        ViewError.HostChanged => fail .HostChanged,
+        ViewError.NotPaired => fail .NotPaired,
+        ViewError.WrongCode => fail .WrongCode,
+        _ => fail .Lost,
+    }
+    Joined { fd: move fd, opened: move opened, session, sessions: move sessions }
+}
+
+pub fn leave(move j: Joined) needs { std.sys.Net, Sodium } {
+    let Joined { fd, opened, .. } = move j
+    try { link_send(fd, mut opened.tx, MSG_BYE, b"")? } catch { _ => {} }
+    shut(move fd)
+}
+
+priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened, u32, Vec<u8>) needs { std.sys.Net, std.sys.Fs, Sodium } fails { ViewError } {
+    let l = try { link_open(fd, true, secret)? } catch { _ => fail .Lost }
+    let own = same_bytes(l.peer, public_key(secret))
+    let trusted = own
+    for k in known(dir, "hosts") {
+        if k.name == o.address {
+            if k.key == l.peer { trusted = true } else if o.code == "" { fail .HostChanged }
+        }
+    }
+    try {
+        if o.code != "" {
+            let p = try { pairing_start(o.code, l.binding)? } catch { _ => fail LinkError.Protocol }
+            link_send(fd, mut l.tx, MSG_PAIR_SHARE, p.share)?
+            let theirs = link_recv(fd, mut l.rx, RECORD_SMALL)?
+            if theirs.kind != MSG_PAIR_SHARE { fail LinkError.Refused }
+            let tags = try { pairing_tags(p, theirs.body, true)? } catch { _ => fail LinkError.Refused }
+            let mine = std.bytes.Bytes.new()
+            mine.push_bytes(tags.client)
+            mine.push_str(o.name)
+            link_send(fd, mut l.tx, MSG_PAIR_TAG, mine)?
+            let proof = link_recv(fd, mut l.rx, RECORD_SMALL)?
+            if proof.kind != MSG_PAIR_TAG || !same_bytes(proof.body, tags.host) { fail LinkError.Refused }
+            try { remember(dir, "hosts", l.peer, o.address)? } catch { _ => fail LinkError.Protocol }
+        } else if !trusted { fail LinkError.BadPeer }
+        link_send(fd, mut l.tx, MSG_HELLO, std.bytes.of_str(o.name))?
+        let m = link_recv(fd, mut l.rx, 1024 * 1024)?
+        if m.kind != MSG_WELCOME || m.body.len() < 4 { fail LinkError.BadPeer }
+        let r = std.bytes.Reader.new(m.body)
+        let session = r.u32_le() ?? 0
+        (move l, session, std.slice.to_vec(m.body[4..]))
+    } catch {
+        LinkError.Refused => fail .WrongCode,
+        LinkError.BadPeer => fail .NotPaired,
+        _ => fail .Lost,
+    }
+}
+
+/// Shows the remote screen until the window closes. Call it on the main thread.
+pub fn view_run(dir: str, o: ViewOptions) needs { std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
+    let cfg = o.config
+    cfg.codecs = Native.view_codecs().to_u32()
+    let Joined { fd, opened, session, .. } = join(dir, o)?
+    defer shut(move fd)
+    let Opened { tx, rx, udp_send, udp_recv, .. } = move opened
+    let udp = try {
+        let u = std.sys.Net.socket(.V4, .Datagram)?
+        errdefer shut(move u)
+        std.sys.Net.bind(u, std.sys.SocketAddr.unspecified(0))?
+        // Room for a burst: Windows gives 64 KB by default.
+        try { std.os.set_option(u, std.os.SOL_SOCKET, std.os.SO_RCVBUF, 4 * 1024 * 1024)? } catch { _ => {} }
+        move u
+    } catch { _ => fail .Lost }
+    defer shut(move udp)
+
+    let handle = [0u64]
+    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 0, flags: 2 | (if o.fullscreen { 1 } else { 0 }) }
+    if Native.view_open(shape, std.bytes.of_str("${o.address} - BloodVNC"), mut handle) < 0 { fail .Window }
+    let window = handle[0]
+    defer { let _ = Native.view_close(window) }
+
+    let s = Seen {
+        tx: std.sync.Mutex.new(move tx), alive: std.sync.Atomic.new(true), epoch: std.sync.Atomic.new<u64>(0), last: std.sync.Atomic.new<u64>(0),
+        video: std.sync.Atomic.new<u64>(0), offset: std.sync.Atomic.new<i64>(0), rtt: std.sync.Atomic.new<u64>(0), frames: std.sync.Atomic.new<u64>(0),
+        bytes: std.sync.Atomic.new<u64>(0), age_sum: std.sync.Atomic.new<u64>(0), age_max: std.sync.Atomic.new<u64>(0), lost: std.sync.Atomic.new<u64>(0),
+        asked_at: std.sync.Atomic.new<u64>(0),
+    }
+    defer { let Seen { tx, .. } = move s; let _ = std.sync.Mutex.into_inner(move tx) }
+    let at = try { std.sys.SocketAddr.parse_ip(o.address, o.port)? } catch { _ => fail .Lost }
+    let closed = scope {
+        let net = fork {
+            try {
+                let _ = all {
+                    view_control(s, fd, window, rx_copy(rx))?,
+                    view_video(s, fd, udp, window, packet_receiver(session, udp_recv.clone()))?,
+                    view_beat(s, fd, udp, at, window, o.stats, packet_sender(session, udp_send.clone()))?,
+                    view_clipboard(s, fd)?,
+                }
+            } catch { _ => {} }
+        }
+        let by_user = window_loop(s, fd, window, cfg, o.match_window)
+        s.alive.store(false, .Release)
+        if by_user { try { tell(s, fd, MSG_BYE, b"")? } catch { _ => {} } }
+        std.tasks.Task.cancel(move net)
+        by_user
+    }
+    if !closed { fail .Lost }
+}
+
+priv fn tell(s: Seen, fd: std.os.Fd, kind: u8, body: [u8]) needs { std.sys.Net, Sodium } fails { LinkError } {
+    s.tx.with { mut tx => link_send(fd, mut tx, kind, body)? }
+}
+
+/// Runs the window on this thread. Returns whether the user closed it.
+priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, base: StreamConfig, match_window: bool) -> bool needs { std.sys.Net, std.sys.Clock, Sodium, Native } {
+    let cfg = base
+    let start_at: u64 = if match_window { now_ns() + 150_000_000 } else { now_ns() }
+    let events = Vec.filled<ViewEvent>(64, ViewEvent {})
+    try {
+        while s.alive.load(.Acquire) {
+            if start_at != 0 && now_ns() >= start_at {
+                let b = std.bytes.Bytes.new()
+                put_config(mut b, cfg)
+                tell(s, fd, MSG_START, b)?
+                start_at = 0
+            }
+            let n = Native.view_poll(window, if start_at != 0 { 10 } else { 100 }, mut events.items.slice_mut(0, 64))
+            if n < 0 { return true }
+            let out = std.bytes.Bytes.new()
+            for i in 0..n.to_u64() {
+                let e = events[i]
+                match e.kind {
+                    1 => {
+                        // Only the newest of a run of moves matters.
+                        let stale = e.in_kind == 1 && i + 1 < n.to_u64() && events[i + 1].kind == 1 && events[i + 1].in_kind == 1
+                        if !stale { put_input(mut out, Input { kind: e.in_kind, code: e.in_code, x: e.in_x, y: e.in_y, value: e.in_value }) }
+                    }
+                    2 => if match_window && e.a >= 320 && e.b >= 200 {
+                        let w = (e.a.to_u32() / 2) * 2
+                        let h = (e.b.to_u32() / 2) * 2
+                        if w != cfg.width || h != cfg.height || e.c.to_u32() != cfg.scale_milli {
+                            cfg.width = w
+                            cfg.height = h
+                            cfg.scale_milli = e.c.to_u32()
+                            start_at = now_ns() + 300_000_000
+                        }
+                    }
+                    3 => return true,
+                    4 => if e.a == 0 { put_input(mut out, Input { kind: 6 }) }
+                    6 => if e.a == 3 { return true }
+                    7 => ask(s, fd, 0)?,
+                    _ => {}
+                }
+            }
+            if out.len() > 0 { tell(s, fd, MSG_INPUT, out)? }
+        }
+    } catch { _ => {} }
+    false
+}
+
+/// Asks the host to carry on from picture `good`, at most once per 60 ms.
+priv fn ask(s: Seen, fd: std.os.Fd, good: u64) needs { std.sys.Net, std.sys.Clock, Sodium } fails { LinkError } {
+    let now = now_ns()
+    if now - std.num.min(now, s.asked_at.load(.Relaxed)) < 60_000_000 { return }
+    s.asked_at.store(now, .Relaxed)
+    let _ = s.lost.fetch_add(1, .Relaxed)
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(s.epoch.load(.Acquire).to_u32())
+    b.push_u64_le(good)
+    tell(s, fd, MSG_RECOVER, b)?
+}
+
+/// Which pictures the decoder has, so one that depends on a missing picture is never shown.
+priv struct Shown { epoch: u32, ids: Vec<u64> }
+
+priv fn present(s: Seen, fd: std.os.Fd, window: u64, mut have: Shown, epoch: u32, blob: [u8]) needs { std.sys.Net, std.sys.Clock, Sodium, Native } fails { LinkError } {
+    let .Some(f) = get_frame(blob) else { return }
+    if epoch < have.epoch { return }
+    if epoch > have.epoch {
+        have.epoch = epoch
+        have.ids = []
+        s.epoch.store(epoch.to_u64(), .Release)
+        s.last.store(0, .Release)
+    }
+    let last: u64 = if have.ids.len() > 0 { have.ids[have.ids.len() - 1] } else { 0 }
+    if f.id <= last { return }
+    let key = f.flags & 1 != 0
+    let usable = key
+    for id in have.ids { if (id & 0xffffffff).to_u32() == f.ref_id_lo { usable = true } }
+    if !usable { ask(s, fd, last)?; return }
+    if Native.view_submit(window, f, blob[FRAME_HEADER..]) < 0 { have.ids = []; ask(s, fd, 0)?; return }
+    if key { have.ids = [] }
+    if have.ids.len() >= 64 { let first = have.ids[0]; have.ids.retain { i => i != first } }
+    have.ids.push(f.id)
+    s.last.store(f.id, .Release)
+    let _ = s.frames.fetch_add(1, .Relaxed)
+    let _ = s.bytes.fetch_add(blob.len(), .Relaxed)
+    if s.rtt.load(.Relaxed) != 0 {
+        let age = now_ns().to_i64() + s.offset.load(.Relaxed) - f.capture_ns.to_i64()
+        let a: u64 = if age > 0 { age.to_u64() } else { 0 }
+        let _ = s.age_sum.fetch_add(a, .Relaxed)
+        if a > s.age_max.load(.Relaxed) { s.age_max.store(a, .Relaxed) }
+    }
+}
+
+priv fn view_video(s: Seen, fd: std.os.Fd, udp: std.os.Fd, window: u64, move rx: PacketReceiver) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer s.alive.store(false, .Release)
+    let a = assembler()
+    let have = Shown { epoch: 0, ids: [] }
+    let buf = std.bytes.Bytes.new()
+    while s.alive.load(.Acquire) {
+        buf.clear()
+        try { let _ = std.sys.Net.recv_from(udp, mut buf, 2048)? } catch { _ => { pause(5_000)?; continue } }
+        let body = try { packet_open(mut rx, buf)? } catch { _ => continue }
+        s.video.store(now_ns(), .Relaxed)
+        let .Some(w) = assemble(mut a, body) else { continue }
+        present(s, fd, window, mut have, w.epoch, w.blob)?
+    }
+    fail .Closed
+}
+
+priv fn view_control(s: Seen, fd: std.os.Fd, window: u64, move rx: LinkRx) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, Sodium, Native } fails { LinkError } {
+    defer s.alive.store(false, .Release)
+    let have = Shown { epoch: 0, ids: [] }
+    loop {
+        let m = link_recv(fd, mut rx, 32 * 1024 * 1024)?
+        match m.kind {
+            MSG_VIDEO => if m.body.len() > 4 {
+                let r = std.bytes.Reader.new(m.body)
+                let epoch = r.u32_le() ?? 0
+                present(s, fd, window, mut have, epoch, m.body[4..])?
+            }
+            MSG_CURSOR => if get_cursor(m.body) is .Some(c) { let _ = Native.view_cursor(window, c, m.body[CURSOR_HEADER..]) }
+            MSG_CLIPBOARD => { let _ = Native.clipboard_set(m.body) }
+            MSG_PONG => if m.body.len() == 16 {
+                let r = std.bytes.Reader.new(m.body)
+                let sent = r.u64_le() ?? 0
+                let theirs = r.u64_le() ?? 0
+                let now = now_ns()
+                if now < sent { continue }
+                let rtt = now - sent + 1
+                let best = s.rtt.load(.Relaxed)
+                // The quickest round trip gives the best clock match. Let it age, so drift is followed.
+                if best == 0 || rtt <= best + best / 8 {
+                    s.offset.store(theirs.to_i64() - (sent + rtt / 2).to_i64(), .Relaxed)
+                    s.rtt.store(rtt, .Relaxed)
+                }
+            }
+            MSG_STARTED | MSG_DENIED => {
+                let text = if m.kind == MSG_DENIED { m.body[0..] } else if m.body.len() > 4 { m.body[4..] } else { b"" }
+                if text.len() > 0 { try { std.sys.Stdio.write_err_bytes("host: ${clean_name(text)}\n")? } catch { _ => {} } }
+                if m.kind == MSG_DENIED { fail .Refused }
+            }
+            MSG_BYE => fail .Closed,
+            _ => {}
+        }
+    }
+}
+
+/// Keeps both paths open, acknowledges pictures, and measures the clock difference.
+priv fn view_beat(s: Seen, fd: std.os.Fd, udp: std.os.Fd, at: std.sys.SocketAddr, window: u64, stats: bool, move out: PacketSender) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer s.alive.store(false, .Release)
+    let tick: u64 = 0
+    let quiet: u64 = 0
+    while s.alive.load(.Acquire) {
+        let now = now_ns()
+        let flowing = s.video.load(.Relaxed) != 0
+        if !flowing || tick % 20 == 0 {
+            try { let _ = std.sys.Net.send_to(udp, at, packet_seal(mut out, [PKT_HELLO]))? } catch { _ => {} }
+        }
+        let last = s.last.load(.Acquire)
+        // One repeat after the last picture is enough to show it arrived.
+        if last != quiet || tick % 5 == 0 {
+            let b = std.bytes.Bytes.new()
+            b.push_u32_le(s.epoch.load(.Acquire).to_u32())
+            b.push_u64_le(last)
+            tell(s, fd, MSG_ACK, b)?
+            quiet = last
+        }
+        if tick % 5 == 0 {
+            let b = std.bytes.Bytes.new()
+            b.push_u64_le(now)
+            tell(s, fd, MSG_PING, b)?
+        }
+        if stats && tick % 10 == 9 {
+            let n = s.frames.load(.Relaxed)
+            s.frames.store(0, .Relaxed)
+            let sum = s.age_sum.load(.Relaxed)
+            s.age_sum.store(0, .Relaxed)
+            let top = s.age_max.load(.Relaxed)
+            s.age_max.store(0, .Relaxed)
+            let kb = s.bytes.load(.Relaxed) / 1024
+            s.bytes.store(0, .Relaxed)
+            let v = ViewStats {}
+            let _ = Native.view_stats(window, mut v)
+            let mean = if n > 0 { sum / n / 1000 } else { 0 }
+            let line = "fps $n age_us $mean max_us ${top / 1000} rtt_us ${s.rtt.load(.Relaxed) / 1000} kB $kb decode_us ${v.decode_ns / 1000} present_us ${v.present_ns / 1000} gpu ${v.hardware} dropped ${v.dropped} asked ${s.lost.load(.Relaxed)} ${if flowing { "udp" } else { "tcp" }}\n"
+            try { std.sys.Stdio.write_err_bytes(line)? } catch { _ => {} }
+        }
+        tick += 1
+        pause(100_000)?
+    }
+    fail .Closed
+}
+
+priv fn view_clipboard(s: Seen, fd: std.os.Fd) needs { std.sys.Net, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+    defer s.alive.store(false, .Release)
+    let size: u64 = 1024 * 1024 - 64
+    let buf = zeros(size)
+    while s.alive.load(.Acquire) {
+        let n = Native.clipboard_next(250, mut buf.items.slice_mut(0, size))
+        if n < 0 { pause(500_000)?; continue }
+        if n > 0 { tell(s, fd, MSG_CLIPBOARD, buf[0..n.to_u64()])? }
+    }
+    fail .Closed
+}

@@ -1,0 +1,8 @@
+/// The BloodVNC program.
+Package {
+    name: "bloodvnc"
+    version: "0.1.0"
+    entry: "bloodvnc.main"
+    ffi: Ffi { symbols: [] }
+    deps: [Dep { name: "bloodvnc.core", allow_ffi: true }]
+}

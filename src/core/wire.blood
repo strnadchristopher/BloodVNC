@@ -1,0 +1,192 @@
+/// Message layouts. Everything here is pure, and everything read from a peer is length-checked.
+namespace bloodvnc.core
+
+pub const MSG_HELLO: u8 = 1
+pub const MSG_WELCOME: u8 = 2
+pub const MSG_DENIED: u8 = 3
+pub const MSG_PAIR_SHARE: u8 = 4
+pub const MSG_PAIR_TAG: u8 = 5
+pub const MSG_START: u8 = 6
+pub const MSG_STARTED: u8 = 7
+pub const MSG_ACK: u8 = 8
+pub const MSG_RECOVER: u8 = 9
+pub const MSG_INPUT: u8 = 10
+pub const MSG_CURSOR: u8 = 11
+pub const MSG_CLIPBOARD: u8 = 12
+pub const MSG_VIDEO: u8 = 13
+pub const MSG_SESSIONS: u8 = 14
+pub const MSG_BYE: u8 = 15
+pub const MSG_PING: u8 = 16
+pub const MSG_PONG: u8 = 17
+/// Reserved: lossless pixels for a still picture.
+pub const MSG_REFINE: u8 = 18
+
+pub const FRAME_HEADER: u64 = 48
+const FRAG_HEADER: u64 = 17
+pub const FRAG_DATA: u64 = PACKET_PAYLOAD - FRAG_HEADER
+/// About 9 MB, far above any sane encoded frame.
+pub const FRAG_MAX: u64 = 8192
+pub const PKT_HELLO: u8 = 1
+pub const PKT_VIDEO: u8 = 2
+
+pub fn put_frame(mut b: std.bytes.Bytes, f: Frame) {
+    b.push_u64_le(f.id)
+    b.push_u64_le(f.capture_ns)
+    b.push_u64_le(f.encode_ns)
+    b.push_u32_le(f.width)
+    b.push_u32_le(f.height)
+    b.push_u32_le(f.codec)
+    b.push_u32_le(f.flags)
+    b.push_u32_le(f.ref_id_lo)
+    b.push_u32_le(0)
+}
+
+pub fn get_frame(data: [u8]) -> Option<Frame> {
+    if data.len() < FRAME_HEADER { return .None }
+    let r = std.bytes.Reader.new(data)
+    .Some(Frame {
+        id: r.u64_le() ?? 0, capture_ns: r.u64_le() ?? 0, encode_ns: r.u64_le() ?? 0,
+        width: r.u32_le() ?? 0, height: r.u32_le() ?? 0, codec: r.u32_le() ?? 0,
+        flags: r.u32_le() ?? 0, ref_id_lo: r.u32_le() ?? 0, reserved: 0,
+    })
+}
+
+pub fn put_config(mut b: std.bytes.Bytes, c: StreamConfig) {
+    b.push_u64_le(c.target_id.to_u64())
+    b.push_u32_le(c.target_kind)
+    b.push_u32_le(c.flags)
+    b.push_u32_le(c.width)
+    b.push_u32_le(c.height)
+    b.push_u32_le(c.max_fps)
+    b.push_u32_le(c.bitrate_kbps)
+    b.push_u32_le(c.codecs)
+    b.push_u32_le(c.scale_milli)
+}
+
+/// Refuses sizes and rates no client needs, so a peer can't ask for a huge allocation.
+pub fn get_config(data: [u8]) -> Option<StreamConfig> {
+    if data.len() != 40 { return .None }
+    let r = std.bytes.Reader.new(data)
+    let c = StreamConfig {
+        target_id: r.i64_le() ?? 0, target_kind: r.u32_le() ?? 0, flags: r.u32_le() ?? 0,
+        width: r.u32_le() ?? 0, height: r.u32_le() ?? 0, max_fps: r.u32_le() ?? 0,
+        bitrate_kbps: r.u32_le() ?? 0, codecs: r.u32_le() ?? 0, scale_milli: r.u32_le() ?? 0,
+    }
+    if c.target_kind > 3 || c.width > 16384 || c.height > 16384 || c.max_fps > 1000 || c.scale_milli > 8000 { return .None }
+    .Some(c)
+}
+
+pub fn put_input(mut b: std.bytes.Bytes, i: Input) {
+    b.push_u32_le(i.kind)
+    b.push_u32_le(i.code)
+    b.push_u32_le(i.x.to_u32())
+    b.push_u32_le(i.y.to_u32())
+    b.push_u32_le(i.value.to_u32())
+}
+
+pub fn get_inputs(data: [u8]) -> Vec<Input> {
+    let out: Vec<Input> = []
+    if data.len() % 20 != 0 || data.len() > 20 * 1024 { return out }
+    let r = std.bytes.Reader.new(data)
+    while r.remaining() >= 20 {
+        let i = Input { kind: r.u32_le() ?? 0, code: r.u32_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, value: r.i32_le() ?? 0, flags: 0 }
+        if i.kind >= 1 && i.kind <= 7 { out.push(i) }
+    }
+    out
+}
+
+pub fn put_cursor(mut b: std.bytes.Bytes, c: Cursor, image: [u8]) {
+    b.push_u64_le(c.serial)
+    b.push_u32_le(c.x.to_u32())
+    b.push_u32_le(c.y.to_u32())
+    b.push_u32_le(c.visible)
+    b.push_u32_le(c.width)
+    b.push_u32_le(c.height)
+    b.push_u32_le(c.hot_x)
+    b.push_u32_le(c.hot_y)
+    b.push_bytes(image)
+}
+
+pub const CURSOR_HEADER: u64 = 36
+
+pub fn get_cursor(data: [u8]) -> Option<Cursor> {
+    if data.len() < CURSOR_HEADER { return .None }
+    let r = std.bytes.Reader.new(data)
+    let c = Cursor {
+        serial: r.u64_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, visible: r.u32_le() ?? 0,
+        width: r.u32_le() ?? 0, height: r.u32_le() ?? 0, hot_x: r.u32_le() ?? 0, hot_y: r.u32_le() ?? 0, reserved: 0,
+    }
+    if c.width > 512 || c.height > 512 { return .None }
+    let image = data.len() - CURSOR_HEADER
+    if image != 0 && image != c.width.to_u64() * c.height.to_u64() * 4 { return .None }
+    .Some(c)
+}
+
+/// How many datagrams a frame of `len` bytes, header included, needs.
+pub fn fragment_count(len: u64) -> u64 { (len + FRAG_DATA - 1) / FRAG_DATA }
+
+pub fn fragment(epoch: u32, id: u64, index: u64, blob: [u8]) -> std.bytes.Bytes {
+    let from = index * FRAG_DATA
+    let to = std.num.min(from + FRAG_DATA, blob.len())
+    let b = std.bytes.Bytes.with_capacity(FRAG_HEADER + to - from)
+    b.push_byte(PKT_VIDEO)
+    b.push_u32_le(epoch)
+    b.push_u64_le(id)
+    b.push_u16_le(index.to_u16())
+    b.push_u16_le(fragment_count(blob.len()).to_u16())
+    b.push_bytes(blob[from..to])
+    b
+}
+
+/// A frame whose pieces are still arriving.
+pub struct Partial { priv epoch: u32, priv id: u64, priv count: u64, priv got: u64, priv have: Vec<bool>, priv blob: Vec<u8>, priv size: u64 }
+
+/// Puts frames back together. Holds two at most, so late pieces of the previous frame still count.
+pub struct Assembler { priv parts: Vec<Partial>, priv epoch: u32, priv done: u64 }
+
+pub struct Whole { epoch: u32, blob: Vec<u8> }
+
+pub fn assembler() -> Assembler { Assembler { parts: [], epoch: 0, done: 0 } }
+
+/// Takes one decrypted video datagram and returns the frame it completes.
+pub fn assemble(mut a: Assembler, data: [u8]) -> Option<Whole> {
+    if data.len() <= FRAG_HEADER || data[0] != PKT_VIDEO { return .None }
+    let r = std.bytes.Reader.new(data[1..])
+    let epoch = r.u32_le() ?? 0
+    let id = r.u64_le() ?? 0
+    let index = (r.u16_le() ?? 0).to_u64()
+    let count = (r.u16_le() ?? 0).to_u64()
+    let body = data[FRAG_HEADER..]
+    if count == 0 || count > FRAG_MAX || index >= count || epoch < a.epoch { return .None }
+    if index + 1 < count && body.len() != FRAG_DATA { return .None }
+    if body.len() > FRAG_DATA { return .None }
+    if epoch > a.epoch { a.epoch = epoch; a.done = 0; a.parts = [] }
+    if id <= a.done { return .None }
+    let at: Option<u64> = .None
+    for i in 0..a.parts.len() { if a.parts[i].id == id { at = .Some(i) } }
+    if at is .None {
+        if a.parts.len() == 2 {
+            let old: u64 = if a.parts[0].id < a.parts[1].id { 0 } else { 1 }
+            if id < a.parts[old].id { return .None }
+            let gone = a.parts[old].id
+            a.parts.retain { p => p.id != gone }
+        }
+        a.parts.push(Partial { epoch, id, count, got: 0, have: Vec.filled<bool>(count, false), blob: zeros(count * FRAG_DATA), size: 0 })
+        at = .Some(a.parts.len() - 1)
+    }
+    let slot = at ?? 0
+    if a.parts[slot].count != count || a.parts[slot].have[index] { return .None }
+    a.parts[slot].have[index] = true
+    a.parts[slot].got += 1
+    let from = index * FRAG_DATA
+    let to = from + body.len()
+    for i in 0..body.len() { a.parts[slot].blob[from + i] = body[i] }
+    if index + 1 == count { a.parts[slot].size = to }
+    if a.parts[slot].got < count { return .None }
+    let whole = try { a.parts.remove(slot)? } catch { _ => return .None }
+    a.done = id
+    a.parts.retain { p => p.id > id }
+    let Partial { blob, size, .. } = move whole
+    blob.truncate(size)
+    .Some(Whole { epoch, blob })
+}

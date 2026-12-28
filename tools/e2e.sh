@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Runs a host and a viewer with separate identities on this machine. Works with the stub library.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+bin=$PWD/build/bin/bloodvnc; dir=$(mktemp -d); port=${PORT:-47999}; failed=0
+mkdir "$dir/h" "$dir/v"
+start() { BLOODVNC_DATA=$dir/h "$bin" host --port "$port" >"$dir/host.log" 2>&1 & host=$!; for _ in $(seq 100); do grep -q Sharing "$dir/host.log" && return; sleep 0.1; done; echo "FAIL  host did not start"; cat "$dir/host.log"; exit 1; }
+stop() { kill "$host" 2>/dev/null; wait "$host" 2>/dev/null; }
+trap 'stop; rm -rf "$dir"' EXIT
+code() { BLOODVNC_DATA=$dir/h "$bin" code; }
+viewer() { BLOODVNC_DATA=$dir/v timeout "${LIMIT:-12}" "$bin" "$@" --port "$port" 2>&1; }
+expect() { # name, wanted text, command...
+  local name=$1 want=$2 out; shift 2; out=$("$@")
+  if [[ $out == *"$want"* ]]; then echo "ok    $name"; else echo "FAIL  $name: $out"; failed=1; fi
+}
+start
+expect "unpaired device is refused" "isn't paired" viewer list 127.0.0.1
+expect "pairing needs an open code" "wrong or has expired" viewer pair 127.0.0.1 12345678
+c=$(code)
+expect "wrong code is refused" "wrong or has expired" viewer pair 127.0.0.1 "$(printf %08d $(((10#$c + 1) % 100000000)))"
+expect "a wrong guess destroys the code" "wrong or has expired" viewer pair 127.0.0.1 "$c"
+stop; start # clears the failure limit
+c=$(code)
+expect "right code pairs" "Paired" viewer pair 127.0.0.1 "$c"
+expect "a used code is dead" "wrong or has expired" viewer pair 127.0.0.1 "$c"
+expect "paired device sees the session list" "monitors" viewer list 127.0.0.1
+BV_STUB_FRAMES=240 LIMIT=8 expect "video flows over UDP" "udp" viewer view 127.0.0.1 --stats
+BV_STUB_FRAMES=240 LIMIT=8 viewer view 127.0.0.1 --stats
+expect "a second session works after the first" "monitors" viewer list 127.0.0.1
+ps -o %cpu,rss,nlwp -p "$host"
+stop; rm "$dir/h/device.key"; start
+expect "a changed host key is refused" "different computer" viewer list 127.0.0.1
+for _ in 1 2 3 4 5 6; do viewer pair 127.0.0.1 1 >/dev/null; done
+c=$(code)
+out=$(viewer pair 127.0.0.1 "$c")
+if [[ $out == *Paired* ]] || ! kill -0 "$host" || [[ $(ss -tln) != *":$port "* ]]; then echo "FAIL  rate limit: $out"; failed=1; else echo "ok    five failures block even the right code: $out"; fi
+cat "$dir/host.log"; exit $failed

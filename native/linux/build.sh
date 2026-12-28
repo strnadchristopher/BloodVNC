@@ -27,7 +27,7 @@ for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" \
   [ "$(basename "$x")" = wayland.xml ] || wayland-scanner client-header "$x" "$obj/$b-client.h"; wayland-scanner private-code "$x" "$obj/$b-proto.c"
 done
 pids=()
-for f in native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/wlr/*.c native/linux/portal/*.c \
+for f in native/common/*.c native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/wlr/*.c native/linux/portal/*.c \
          native/linux-hyprland/*.c native/linux-hyprland/src/*.c "$obj"/*-proto.c; do
   [ -e "$f" ] || continue
   case $(basename "$f") in *_test.c|*_bench.c|test_*|probe*) continue ;; esac

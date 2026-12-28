@@ -131,7 +131,7 @@ API int32_t bv_view_codecs(void) { return BV_CODEC_H264 | BV_CODEC_HEVC; }
 
 API int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title, size_t len, uint64_t *view) {
   if (V.win) return bv_set_error(BV_E_FAIL, "one window per process");
-  if (cfg->codec != BV_CODEC_H264 && cfg->codec != BV_CODEC_HEVC) return bv_set_error(BV_E_UNSUPPORTED, "this machine decodes H.264 and HEVC");
+  if (cfg->codec && cfg->codec != BV_CODEC_H264 && cfg->codec != BV_CODEC_HEVC) return bv_set_error(BV_E_UNSUPPORTED, "this machine decodes H.264 and HEVC");
   char t[256]; size_t n = len < 255 ? len : 255; memcpy(t, title, n); t[n] = 0;
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11"); SDL_SetHint(SDL_HINT_APP_ID, "bloodvnc"); SDL_SetHint(SDL_HINT_APP_NAME, "BloodVNC");
   SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, "0"); SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");

@@ -18,6 +18,12 @@ for f in "$here"/*.cpp; do
   "$BVNC_CLANG" "${flags[@]}" -c "$f" -o "$o" &
   objs+=("$o")
 done
+for f in native/common/*.c; do # shared by every platform
+  [ -f "$f" ] || continue
+  o="$obj/common-$(basename "${f%.c}").obj"
+  "$BVNC_CLANG" --target=x86_64-pc-windows-msvc -O2 -fms-runtime-lib=static -c "$f" -o "$o" &
+  objs+=("$o")
+done
 for _ in "${objs[@]}"; do wait -n; done
 rm -f "$out/bvnative.lib"
 "$BVNC_LLVM_LIB" /nologo "/out:$out/bvnative.lib" "${objs[@]}"

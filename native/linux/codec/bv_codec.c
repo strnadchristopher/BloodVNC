@@ -135,6 +135,7 @@ bvc_encoder *bvc_enc_open(const bvc_enc_config *cfg, char *err, size_t n) {
         bvc_encoder *e = calloc(1, sizeof *e);
         if (!e) return NULL;
         e->cfg = *cfg; e->backend = order[i];
+        if (e->cfg.kbps < 0) e->cfg.kbps = 0;
         if (!e->cfg.fps) e->cfg.fps = 60;
         e->vpp_cfg = VA_INVALID_ID; e->vpp = VA_INVALID_ID; e->rgb = VA_INVALID_SURFACE; e->img.image_id = VA_INVALID_ID;
         e->pkt = av_packet_alloc(); e->frame = av_frame_alloc();
@@ -323,6 +324,7 @@ int bvc_enc_dmabuf(bvc_encoder *e, const bvc_dmabuf *b, int64_t pts, int key, bv
 int bvc_enc_repeat(bvc_encoder *e, int64_t pts, int key, bvc_packet *out) { return encode(e, pts, key, out); }
 
 int bvc_enc_set_rate(bvc_encoder *e, int kbps, int quality) {
+    if (kbps < 0) kbps = 0; /* back to constant quality */
     if (kbps == e->cfg.kbps && quality == e->cfg.quality) return 0;
     bvc_enc_config old = e->cfg;
     e->cfg.kbps = kbps; e->cfg.quality = quality;

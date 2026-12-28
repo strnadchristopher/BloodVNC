@@ -1,7 +1,7 @@
 /// Delay measurements of one viewing window, saved as `latency.txt` in the data folder. It names no computer.
 namespace bloodvnc.core
 
-pub const VERSION: str = "0.0.4"
+pub const VERSION: str = "0.0.5"
 
 const REPORT_MS: u64 = 20_000
 const REPORT_LINES: u64 = 300

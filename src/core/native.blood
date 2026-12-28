@@ -1,6 +1,9 @@
 /// The platform library, as declared in native/include/bloodvnc.h.
 namespace bloodvnc.core
 
+/// Tells `stream_tune` to go back to the host's own choice.
+pub const RATE_PICK: u32 = 0xffff_ffff
+
 @repr(C) @derive(Copy)
 pub struct Frame { id: u64 = 0, capture_ns: u64 = 0, encode_ns: u64 = 0, width: u32 = 0, height: u32 = 0, codec: u32 = 0, flags: u32 = 0, ref_id_lo: u32 = 0, reserved: u32 = 0 }
 

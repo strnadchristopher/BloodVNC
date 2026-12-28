@@ -79,7 +79,7 @@ __attribute__((visibility("default"))) int32_t bv_shell_autostart(int32_t action
   if (mkdirs(dir) < 0) return bv_set_error(BV_E_FAIL, "can't create the autostart folder");
   FILE *f = fopen(path, "we");
   if (!f) return bv_set_error(BV_E_FAIL, "can't write the autostart entry");
-  fprintf(f, "[Desktop Entry]\nType=Application\nName=BloodVNC\nExec=\"%s\" host\nIcon=bloodvnc\nX-GNOME-Autostart-enabled=true\n", exe);
+  fprintf(f, "[Desktop Entry]\nType=Application\nName=BloodVNC\nTryExec=%s\nExec=\"%s\" host\nIcon=bloodvnc\nX-GNOME-Autostart-enabled=true\n", exe, exe); /* TryExec: nothing happens once the program is gone */
   return fclose(f) == 0 ? 1 : BV_E_FAIL;
 }
 

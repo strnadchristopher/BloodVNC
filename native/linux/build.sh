@@ -44,8 +44,8 @@ for n in va va-drm drm gbm xcb xcb-shm xcb-damage xcb-xfixes xcb-randr xcb-xtest
   "$cc" -O2 -fPIC -c "$obj/dl_$id.c" -o "$obj/dl_$id.o"
 done
 
-rm -f "$out"
+rm -f "$out"; cp "$("$cc" -print-file-name=libstdc++.a)" "$obj/libstdcxx.a" # older versions of ar reject a + in a path
 { echo "CREATE $out"; for l in avcodec swscale avutil openh264 SDL3; do echo "ADDLIB $deps/lib/lib$l.a"; done
-  echo "ADDLIB $("$cc" -print-file-name=libstdc++.a)"; for o in "$obj"/*.o; do echo "ADDMOD $o"; done; echo SAVE; echo END; } | ar -M
+  echo "ADDLIB $obj/libstdcxx.a"; for o in "$obj"/*.o; do echo "ADDMOD $o"; done; echo SAVE; echo END; } | ar -M
 ranlib "$out"; ls -la "$out"
 echo "link with: -lm -ldl -lpthread"

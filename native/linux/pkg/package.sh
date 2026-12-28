@@ -6,12 +6,14 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 version=${VERSION:-0.0.1}; here=native/linux/pkg; blood=${BLOOD_HOME:-$HOME/.local/blood-0.0.25}
 if [ "${1:-}" != here ]; then
-    docker build -q -t bloodvnc-build "$here" >/dev/null
-    cache=${BV_CACHE:-$HOME/.cache/bloodvnc-release}; mkdir -p "$cache"
+    docker build -q -t bloodvnc-build22 "$here" >/dev/null
+    cache=${BV_CACHE:-$HOME/.cache/bloodvnc-release22}; mkdir -p "$cache"
     exec docker run --rm --user "$(id -u):$(id -g)" --cpus "${CPUS:-$(nproc)}" -e VERSION="$version" -e BV_DEPS=/work/deps -e JOBS="${CPUS:-$(nproc)}" \
-        -v "$cache:/work" -v "$blood:/work/.local/blood-0.0.25:ro" -v "$PWD:/src" -w /src bloodvnc-build "$here/package.sh" here
+        -v "$cache:/work" -v "$blood:/work/.local/blood-0.0.25:ro" -v "$PWD:/src" -w /src bloodvnc-build22 "$here/package.sh" here
 fi
 deps=${BV_DEPS:-build/deps/linux}
+# Blood assumes AVX2, which many small PCs lack. The video code picks the fastest instructions when it runs, so nothing is lost.
+export BLOOD_CPU=${BLOOD_CPU:-x86-64}
 [ -f "$deps/lib/libavcodec.a" ] || native/linux/codec/build-deps.sh "$deps" "${JOBS:-$(nproc)}"
 native/linux/build.sh
 tools/deps.sh
@@ -46,17 +48,33 @@ size=$(du -sk "$root" | cut -f1); glibc=$(objdump -T "$root"/usr/bin/* | grep -o
 # Arch
 printf '%s\n' "pkgname = bloodvnc" "pkgbase = bloodvnc" "pkgver = $version-1" "pkgdesc = See and control your other computers" \
     "url = https://github.com/strnadchristopher/BloodVNC" "builddate = $(date +%s)" "packager = BloodVNC" "size = $((size * 1024))" "arch = x86_64" \
-    "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
-(cd "$root" && bsdtar --uid 0 --gid 0 --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256,link' -czf .MTREE .PKGINFO usr \
-    && bsdtar --uid 0 --gid 0 -cf - .MTREE .PKGINFO usr) | zstd -q -19 -f -o "$dist/bloodvnc-$version-1-x86_64.pkg.tar.zst"
-rm "$root/.PKGINFO" "$root/.MTREE"
+    "license = MIT" "depend = glibc>=$glibc" "depend = gcc-libs" "depend = libxcb" "depend = libxkbcommon" "depend = libxkbcommon-x11" "depend = wayland" "depend = libglvnd" "depend = mesa" "depend = fontconfig" "depend = freetype2" "depend = harfbuzz" "depend = dbus" "depend = vulkan-icd-loader" "depend = vulkan-driver" "depend = ttf-font" "optdepend = libva: hardware video" "optdepend = pipewire: hosting on GNOME and KDE" > "$root/.PKGINFO"
+cat > "$root/.INSTALL" <<'I'
+# The optional login-screen service runs its own copy of the program: keep it current, and take it along on removal.
+post_upgrade() { /usr/bin/bloodvnc --bv-service update || true; }
+pre_remove() { [ ! -f /etc/systemd/system/bloodvnc.service ] || /usr/bin/bloodvnc --bv-service remove || true; }
+I
+(cd "$root" && bsdtar --uid 0 --gid 0 --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256,link' -czf .MTREE .PKGINFO .INSTALL usr \
+    && bsdtar --uid 0 --gid 0 -cf - .MTREE .PKGINFO .INSTALL usr) | zstd -q -19 -f -o "$dist/bloodvnc-$version-1-x86_64.pkg.tar.zst"
+rm "$root/.PKGINFO" "$root/.MTREE" "$root/.INSTALL"
 
 # Debian and Ubuntu
 mkdir -p "$root/DEBIAN" "$root/usr/share/doc/bloodvnc"; mv "$root/usr/share/licenses/bloodvnc/LICENSE" "$root/usr/share/doc/bloodvnc/copyright"; mv "$root/usr/share/licenses/bloodvnc/THIRD-PARTY.txt" "$root/usr/share/doc/bloodvnc/"; rm -r "$root/usr/share/licenses"
 printf '%s\n' "Package: bloodvnc" "Version: $version" "Architecture: amd64" "Maintainer: BloodVNC <noreply@github.com>" "Installed-Size: $size" \
-    "Depends: libc6 (>= $glibc), libgcc-s1, libxcb1, libxcb-shm0, libxcb-damage0, libxcb-xfixes0, libxcb-randr0, libxcb-xtest0, libxcb-xinput0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libegl1, libgles2, libgbm1, libfontconfig1, libfreetype6, libharfbuzz0b, libdbus-1-3, libvulkan1" "Recommends: libva2, libva-drm2, mesa-vulkan-drivers, libpipewire-0.3-0t64 | libpipewire-0.3-0" "Section: net" "Priority: optional" \
+    "Depends: libc6 (>= $glibc), libgcc-s1, libxcb1, libxcb-shm0, libxcb-damage0, libxcb-xfixes0, libxcb-randr0, libxcb-xtest0, libxcb-xinput0, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-egl1, libwayland-cursor0, libegl1, libgles2, libgbm1, libfontconfig1, libfreetype6, libharfbuzz0b, libdbus-1-3, libvulkan1, mesa-vulkan-drivers | vulkan-icd" "Recommends: libva2, libva-drm2, libpipewire-0.3-0t64 | libpipewire-0.3-0" "Section: net" "Priority: optional" \
     "Homepage: https://github.com/strnadchristopher/BloodVNC" "Description: See and control your other computers" > "$root/DEBIAN/control"
+cat > "$root/DEBIAN/postinst" <<'I'
+#!/bin/sh
+# The optional login-screen service runs its own copy of the program: keep it current.
+[ "$1" != configure ] || /usr/bin/bloodvnc --bv-service update || true
+I
+cat > "$root/DEBIAN/prerm" <<'I'
+#!/bin/sh
+[ "$1" != remove ] || [ ! -f /etc/systemd/system/bloodvnc.service ] || /usr/bin/bloodvnc --bv-service remove || true
+I
+chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/prerm"
 dpkg-deb -Zxz --root-owner-group --build "$root" "$dist/bloodvnc_${version}_amd64.deb" >/dev/null
 rm -rf "$root" "$dist/$name"
+chmod 644 "$dist/$name.tar.gz" "$dist/bloodvnc-$version-1-x86_64.pkg.tar.zst" "$dist/bloodvnc_${version}_amd64.deb"
 (cd "$dist" && sha256sum "$name.tar.gz" "bloodvnc-$version-1-x86_64.pkg.tar.zst" "bloodvnc_${version}_amd64.deb" | tee "bloodvnc-$version-linux.sha256")
 echo "needs glibc $glibc or newer"

@@ -40,6 +40,7 @@ int main(int c, char **a) {
     if (st.last_id != (uint64_t)N) fail = 1;
     uint32_t bar[64 * 32]; for (int i = 0; i < 64 * 32; i++) bar[i] = 0xff00ff00; bv_view_overlay(v, 10, 10, 64, 32, (uint8_t *)bar, sizeof bar);
     bv_cursor cu = { .serial = 1, .visible = 1, .width = 64, .height = 32, .hot_x = 3, .hot_y = 3 }; bv_view_cursor(v, &cu, (uint8_t *)bar, sizeof bar);
+    if (getenv("BV_CAPTURE")) { cu.x = 16384; cu.y = 49152; bv_view_cursor(v, &cu, NULL, 0); printf("capture %d\n", bv_view_set(v, BV_VIEW_CAPTURE)); }
     double q = cpu(); uint64_t b = now(); while (now() - b < 1000000000ull + hold * 1000000ull) events(v, 500);
     printf("idle cpu %.2f%%\n", (cpu() - q) / ((now() - b) / 1e6) * 100); fflush(stdout);
     bv_view_close(v); bvc_enc_close(e); free(px); free(t); free(d);

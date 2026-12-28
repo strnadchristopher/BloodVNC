@@ -197,3 +197,53 @@ test "a new stream is known before its first picture, and never goes backwards" 
     assert expect_epoch(mut a, 2)
     assert current_epoch(a) == 2
 }
+
+test "a piece of a frame that already came whole is ignored" {
+    let a = assembler()
+    let blob = picture(5, 3, 100)
+    accept_whole(mut a, 1, blob, 1)
+    assert !accept_piece(mut a, fragment(1, 5, 0, blob), 2)
+    accept_whole(mut a, 1, picture(1, 0, 100), 3)
+    assert take_frame(mut a) is .Some(_)
+}
+
+test "a whole frame replaces its own unfinished pieces" {
+    let a = assembler()
+    let blob = picture(1, 0, FRAG_DATA * 3)
+    assert !accept_piece(mut a, fragment(1, 1, 2, blob), 1)
+    accept_whole(mut a, 1, blob, 2)
+    assert !accept_piece(mut a, fragment(1, 1, 0, blob), 3)
+    let .Some(w) = take_frame(mut a) else { assert false; return }
+    assert w == blob
+}
+
+test "unfinished frames can't fill the memory" {
+    let a = assembler()
+    let body = sample(FRAG_DATA, 1)
+    for id in 1..41 {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(PKT_VIDEO)
+        b.push_u32_le(1)
+        b.push_u64_le(id)
+        b.push_u16_le(0)
+        b.push_u16_le(FRAG_MAX.to_u16())
+        b.push_bytes(body)
+        assert !accept_piece(mut a, b, 1)
+    }
+    let held: u64 = 0
+    for p in a.parts { held += p.blob.len() }
+    assert held > 0 && held <= HOLD_BYTES
+}
+
+test "an impossible frame number doesn't make later pictures old" {
+    let a = assembler()
+    deliver(mut a, 1, 1, picture(1, 0, 10), 1)
+    assert take_frame(mut a) is .Some(_)
+    let far = std.bytes.Bytes.new()
+    put_frame(mut far, Frame { id: 0xffff_ffff_ffff_ffff, flags: 1 })
+    accept_whole(mut a, 1, far, 2)
+    assert take_frame(mut a) is .None
+    deliver(mut a, 1, 2, picture(2, 1, 10), 3)
+    assert take_frame(mut a) is .Some(_)
+    assert last_shown(a) == 2
+}

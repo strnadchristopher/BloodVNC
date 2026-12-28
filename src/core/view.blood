@@ -397,12 +397,18 @@ priv fn acknowledge(s: Seen, fd: std.os.Fd, spent: u64) needs { std.sys.Net, Sod
     tell(s, fd, MSG_ACK, b)?
 }
 
+/// An hour. Only a host with a broken clock gets there.
+const AGE_MAX: u64 = 3_600_000_000_000
+
+/// A time the host sent, kept small enough to calculate with.
+priv fn host_time(ns: u64) -> i64 { std.num.min(ns, 1 << 61).to_i64() }
+
 priv fn count_frame(s: Seen, report: Report, f: Frame, size: u64) needs { std.sys.Clock } {
     let _ = s.frames.fetch_add(1, .Relaxed)
     let _ = s.bytes.fetch_add(size, .Relaxed)
     if s.rtt.load(.Relaxed) == 0 { return }
-    let age = now_ns().to_i64() + s.offset.load(.Relaxed) - f.capture_ns.to_i64()
-    let a: u64 = if age > 0 { age.to_u64() } else { 0 }
+    let age = now_ns().to_i64() + s.offset.load(.Relaxed) - host_time(f.capture_ns)
+    let a: u64 = if age > 0 { std.num.min(age.to_u64(), AGE_MAX) } else { 0 }
     let _ = s.age_sum.fetch_add(a, .Relaxed)
     report.pictures.with { mut t => tally_add(mut t, a) }
     if a > s.age_max.load(.Relaxed) { s.age_max.store(a, .Relaxed) }
@@ -465,7 +471,7 @@ priv fn view_control(s: Seen, report: Report, fd: std.os.Fd, window: u64, move r
                 let best = s.rtt.load(.Relaxed)
                 // The quickest round trip gives the best clock match. Let it age, so drift is followed.
                 if best == 0 || rtt <= best + best / 8 {
-                    s.offset.store(theirs.to_i64() - (sent + rtt / 2).to_i64(), .Relaxed)
+                    s.offset.store(host_time(theirs) - (sent + rtt / 2).to_i64(), .Relaxed)
                     s.rtt.store(rtt, .Relaxed)
                 }
             }

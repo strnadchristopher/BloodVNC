@@ -1,4 +1,5 @@
 #include "bv_codec.h"
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -355,10 +356,39 @@ struct bvc_decoder {
     AVFrame *cur, *next, *drm, *cpu, *planar;
     struct SwsContext *sws; int sws_w, sws_h;
     int want_key;
+    int64_t limit;              /* pixels in one picture */
+    atomic_llong held;          /* bytes of software pictures not yet given back */
 };
+
+/* The stream comes from another computer, so it doesn't get to choose how much memory it takes:
+ * no picture beyond 8K or beyond the size announced for it, and no more than eight of them at once. */
+#define ALIGNED(n) (((int64_t)(n) + 63) & ~63LL)
+#define MOST_PIXELS (ALIGNED(7680) * ALIGNED(4320))
+
+typedef struct { AVBufferRef *real; bvc_decoder *d; long long size; } held_buf;
+static void give_back(void *opaque, uint8_t *data) {
+    held_buf *h = opaque;
+    atomic_fetch_sub(&h->d->held, h->size); av_buffer_unref(&h->real); free(h);
+}
+static int get_picture(AVCodecContext *c, AVFrame *f, int flags) {
+    bvc_decoder *d = c->opaque;
+    int r = avcodec_default_get_buffer2(c, f, flags);
+    if (r < 0 || f->format == AV_PIX_FMT_VAAPI) return r;
+    long long size = 0;
+    for (int i = 0; i < AV_NUM_DATA_POINTERS && f->buf[i]; i++) size += (long long)f->buf[i]->size;
+    held_buf *h = malloc(sizeof *h); AVBufferRef *b = NULL;
+    if (h) { *h = (held_buf){ f->buf[0], d, size }; b = av_buffer_create(f->buf[0]->data, f->buf[0]->size, give_back, h, 0); }
+    if (!b) { free(h); av_frame_unref(f); return AVERROR(ENOMEM); }
+    f->buf[0] = b;
+    if (atomic_fetch_add(&d->held, size) + size > d->limit * 12 + (32 << 20)) { av_frame_unref(f); return AVERROR(ENOMEM); }
+    return 0;
+}
 
 static enum AVPixelFormat pick_format(AVCodecContext *c, const enum AVPixelFormat *f) {
     enum AVPixelFormat sw = AV_PIX_FMT_NONE;
+    /* Every host sends 8-bit 4:2:0. The GPU would take more, but in a layout the drawing code doesn't expect. */
+    if (c->sw_pix_fmt != AV_PIX_FMT_YUV420P && c->sw_pix_fmt != AV_PIX_FMT_YUVJ420P) return sw;
+    if ((int64_t)c->coded_width * c->coded_height > c->max_pixels) return sw;
     for (; *f != AV_PIX_FMT_NONE; f++) {
         if (*f == AV_PIX_FMT_VAAPI && c->hw_device_ctx) return *f;
         if (*f == AV_PIX_FMT_YUV420P || *f == AV_PIX_FMT_YUVJ420P) sw = *f;
@@ -384,12 +414,18 @@ bvc_decoder *bvc_dec_open(int codec, int backend, const char *node, char *err, s
     d->ctx->flags2 |= AV_CODEC_FLAG2_FAST;
     d->ctx->thread_type = FF_THREAD_SLICE;      /* frame threads would add a frame of delay each */
     d->ctx->thread_count = d->dev ? 1 : 4;
-    d->ctx->get_format = pick_format;
+    d->ctx->get_format = pick_format; d->ctx->get_buffer2 = get_picture; d->ctx->opaque = d;
+    d->ctx->max_pixels = d->limit = MOST_PIXELS;
     d->ctx->extra_hw_frames = 4;
     if (d->dev) d->ctx->hw_device_ctx = av_buffer_ref(d->dev);
     if ((r = avcodec_open2(d->ctx, c, NULL)) < 0) { fail(err, n, "decoder: %s", av_err2str(r)); bvc_dec_close(d); return NULL; }
     d->want_key = 1;
     return d;
+}
+
+void bvc_dec_expect(bvc_decoder *d, uint32_t w, uint32_t h) {
+    int64_t n = w && h && w <= 16384 && h <= 16384 ? ALIGNED(w) * ALIGNED(h) : 0;
+    d->ctx->max_pixels = d->limit = n > 0 && n < MOST_PIXELS ? n : MOST_PIXELS;
 }
 
 int bvc_dec_is_hw(const bvc_decoder *d) { return d->cur->format == AV_PIX_FMT_VAAPI; }
@@ -408,7 +444,7 @@ int bvc_dec_packet(bvc_decoder *d, const uint8_t *data, size_t size, int64_t pts
     av_packet_unref(d->pkt);
     while (avcodec_receive_frame(d->ctx, d->next) == 0) {
         if (d->next->flags & AV_FRAME_FLAG_KEY) d->want_key = 0;
-        if (d->want_key || d->next->decode_error_flags || (d->next->flags & AV_FRAME_FLAG_CORRUPT)) {
+        if (d->want_key || (int64_t)d->next->width * d->next->height > d->limit || d->next->decode_error_flags || (d->next->flags & AV_FRAME_FLAG_CORRUPT)) {
             bad = 1; av_frame_unref(d->next); continue;
         }
         av_frame_unref(d->cur); av_frame_move_ref(d->cur, d->next); got = 1;

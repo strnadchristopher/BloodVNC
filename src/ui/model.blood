@@ -85,10 +85,18 @@ pub enum Msg {
     Net(bloodvnc.ui.Net)
     /// A new screen has been drawn, so its field can take the keyboard.
     Settled
+    /// The window was closed, or asked for again from the tray.
+    Closed
+    Show
+    Quit
 }
 
 pub struct State {
     pub light: bool = false
+    /// Whether the tray holds a way back, so the window may go away.
+    pub tray: bool = false
+    pub shown: bool = true
+    pub done: bool = false
     pub screen: bloodvnc.ui.Screen = bloodvnc.ui.Screen.Home
     pub trouble: bloodvnc.ui.Trouble = bloodvnc.ui.Trouble.None
     pub address: str = ""
@@ -187,7 +195,16 @@ pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
         .Kick(id) => s.out.push(.Kick { id })
         .Net(news) => hear(mut s, move news)
         .Settled => {}
+        .Closed => if s.tray { s.shown = false } else { s.done = true }
+        .Show => s.shown = true
+        .Quit => s.done = true
     }
+}
+
+/// The tray lost its icon: a hidden window would be out of reach, so bring it back.
+pub fn tray_is(mut s: bloodvnc.ui.State, on: bool) {
+    s.tray = on
+    if !on { s.shown = true }
 }
 
 priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {

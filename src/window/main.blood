@@ -17,6 +17,9 @@ priv linear struct Crew {
     asked: Ask
     host: Option<Job>
     view: Option<Job>
+    tray: Option<Job>
+    /// What the tray was last told.
+    menu: str
     code_at: u64
 }
 
@@ -30,9 +33,73 @@ priv fn start(tool: str, args: [str], own: bool) -> Option<Job> needs { std.sys.
     try { .Some(Job { child: std.sys.spawn_io(cmd, o)?, out: std.bytes.Bytes.new() }) } catch { _ => .None }
 }
 
+/// Starts a child that listens as well as talks.
+priv fn start_led(tool: str, args: [str]) -> Option<Job> needs { std.sys.Process } {
+    let cmd = std.sys.command(tool)
+    for a in args { cmd.args.push(a.clone()) }
+    let o = std.sys.SpawnOptions.piped()
+    o.stderr = .Null
+    try { .Some(Job { child: std.sys.spawn_io(cmd, o)?, out: std.bytes.Bytes.new() }) } catch { _ => .None }
+}
+
+/// Sends the menu when it differs from what the tray shows.
+priv fn tell_tray(s: bloodvnc.ui.State, mut c: Crew) needs { std.sys.Process } {
+    let menu = tray_menu(s)
+    if !s.tray || menu == c.menu { return }
+    tell(mut c.tray, menu)
+    c.menu = move menu
+}
+
+priv fn tell(mut slot: Option<Job>, line: str) needs { std.sys.Process } {
+    let held = std.mem.replace(mut slot, Option<Job>.None)
+    match move held {
+        .Some(job) => {
+            let Job { child, out } = move job
+            try { child.write_all("$line\n")? } catch { _ => {} }
+            stop(std.mem.replace(mut slot, Option<Job>.Some(Job { child: move child, out: move out })))
+        }
+        .None => {}
+    }
+}
+
+priv fn hear_tray(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process } {
+    if c.tray is .None { return false }
+    let left = check(mut c.tray) is .Some(_)
+    let was = s.shown
+    for line in said(mut c.tray).into_str_lossy().split("\n") {
+        match line {
+            "Ready" => bloodvnc.ui.tray_is(mut s, true)
+            "Gone" => left = true
+            "1" | "2147483647" => bloodvnc.ui.update(mut s, .Show)
+            "2" => bloodvnc.ui.update(mut s, .ToggleShare)
+            "3" => if s.peers.len() > 0 { bloodvnc.ui.update(mut s, .Kick(s.peers[0].id)) }
+            "4" => bloodvnc.ui.update(mut s, .Quit)
+            _ => {}
+        }
+    }
+    if left {
+        stop(std.mem.replace(mut c.tray, Option<Job>.None))
+        bloodvnc.ui.tray_is(mut s, false)
+    }
+    s.shown != was || s.out.len() > 0
+}
+
 priv fn stop(move j: Option<Job>) needs { std.sys.Process } {
     match move j {
         .Some(job) => { let Job { child, .. } = move job; child.abort() }
+        .None => {}
+    }
+}
+
+/// Hangs up and lets the child put things back as they were. One that won't leave is stopped.
+priv fn dismiss(move j: Option<Job>) needs { std.sys.Process } {
+    match move j {
+        .Some(job) => {
+            let Job { child, .. } = move job
+            child.close_stdin()
+            let _ = try { child.wait_within(2 * SECOND)? } catch { _ => .None }
+            child.abort()
+        }
         .None => {}
     }
 }
@@ -127,7 +194,8 @@ priv fn share_facts(mut s: bloodvnc.ui.State, mut c: Crew) needs { std.sys.Proce
 }
 
 priv fn serve(mut s: bloodvnc.ui.State, mut c: Crew, on: bool) needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
-    stop(std.mem.replace(mut c.host, if on { start(c.tool, ["host"], false) } else { Option<Job>.None }))
+    dismiss(std.mem.replace(mut c.host, Option<Job>.None))
+    stop(std.mem.replace(mut c.host, if on { start_led(c.tool, ["host", "--led"]) } else { Option<Job>.None }))
     bloodvnc.ui.update(mut s, .Net(.Peers { peers: [] }))
     if !on { bloodvnc.ui.update(mut s, .Net(.Sharing { on: false, addresses: [], code: "" })) }
     else if c.host is .None { bloodvnc.ui.update(mut s, .Net(.Failed { why: .ShareFailed })) }
@@ -137,6 +205,7 @@ priv fn serve(mut s: bloodvnc.ui.State, mut c: Crew, on: bool) needs { std.sys.P
 priv fn work(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
     let todo = std.mem.replace(mut s.out, [])
     let changed = todo.len() > 0
+    let clicked = hear_tray(mut s, mut c)
     for r in todo {
         match r {
             .Connect { address } => match place(address) {
@@ -162,13 +231,14 @@ priv fn work(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Proc
             }
             .Disconnect => { stop(std.mem.replace(mut c.view, Option<Job>.None)); stop(std.mem.replace(mut c.ask, Option<Job>.None)) }
             .Share { on } => serve(mut s, mut c, on)
-            .Kick { .. } => serve(mut s, mut c, true)
+            .Kick { .. } => tell(mut c.host, "Disconnect")
         }
     }
     let heard = hear_ask(mut s, mut c)
     let served = hear_host(mut s, mut c)
     let viewed = hear_view(mut s, mut c)
-    changed || heard || served || viewed
+    tell_tray(s, mut c)
+    changed || clicked || heard || served || viewed
 }
 
 priv fn hear_ask(mut s: bloodvnc.ui.State, mut c: Crew) -> bool needs { std.sys.Process } {
@@ -225,11 +295,12 @@ priv fn tool_path() -> str needs { std.sys.Process } {
 
 pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.Clock } {
     let s = bloodvnc.ui.State {}
-    let c = Crew { tool: tool_path(), place: Place { host: "", port: "" }, ask: .None, asked: .List, host: .None, view: .None, code_at: 0 }
+    let c = Crew { tool: tool_path(), place: Place { host: "", port: "" }, ask: .None, asked: .List, host: .None, view: .None, tray: .None, menu: "", code_at: 0 }
     defer {
-        let Crew { ask, host, view, .. } = move c
+        let Crew { ask, host, view, tray, .. } = move c
+        dismiss(move tray)
         stop(move ask)
-        stop(move host)
+        dismiss(move host)
         // A remote screen that's open stays open.
         match move view {
             .Some(job) => { let Job { child, .. } = move job; match child.detach() { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child, .. } = move error; child.abort() } } }
@@ -237,25 +308,29 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
         }
     }
     recents(mut s, c.tool)
+    stop(std.mem.replace(mut c.tray, start_led(c.tool, ["tray"])))
     let seen = s.screen
     let fresh = true
     provide { ui.WindowHost } {
         let r = ui.app.Runner.open<ui.app.Main, bloodvnc.ui.Msg>()
         defer r.close()
+        r.set_quit_policy(.Explicit)
         while r.next(
             mut s,
-            { _s, mut sh => sh.window(ui.app.MAIN, "BloodVNC", 420.0, 640.0) },
+            { s, mut sh => if s.shown { sh.window(ui.app.MAIN, "BloodVNC", 420.0, 640.0); sh.on_close(.Closed) } },
             { _w, s, mut v => bloodvnc.ui.draw(s, mut v) },
             { mut s, move m, mut _c => bloodvnc.ui.update(mut s, move m) },
         ) {
-            if !r.is_open(ui.app.MAIN) { return 2 }
+            if r.has_open_error(ui.app.MAIN) { return 2 }
+            if s.done { break }
             // Looked at twice a turn: a quick failure can leave a screen and come back to it.
             if s.screen != seen { fresh = true; seen = s.screen }
             let news = work(mut s, mut c)
             if s.screen != seen { fresh = true; seen = s.screen }
             if news { r.invalidate_all() }
             // The field has to be on screen before it can take the keyboard.
-            if fresh && !news {
+            if !s.shown { fresh = true }
+            else if fresh && !news && r.is_open(ui.app.MAIN) {
                 let _ = r.send(mut s, ui.app.MAIN, .Settled, { mut s, move m, mut c =>
                     bloodvnc.ui.update(mut s, move m)
                     c.focus(bloodvnc.ui.typing_place(s))
@@ -263,7 +338,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Net, std.sys.Env, std.sys.C
                 fresh = false
             }
             // Waiting costs nothing on screen: a check that finds no news draws nothing.
-            r.set_idle_wait_ms(if s.out.len() > 0 || news || fresh { 0 } else if c.ask is .Some(_) { 30 } else if c.host is .Some(_) || c.view is .Some(_) { 250 } else { 60_000 })
+            r.set_idle_wait_ms(if s.out.len() > 0 || news || (fresh && s.shown) { 0 } else if c.ask is .Some(_) { 30 } else if c.host is .Some(_) || c.view is .Some(_) || c.tray is .Some(_) { 250 } else { 60_000 })
         }
         0
     }

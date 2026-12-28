@@ -50,6 +50,10 @@ pub shareable extern service Native {
     fn view_cursor(v: u64, info: Cursor, bgra: [u8]) -> i32 = "bv_view_cursor"
     fn view_stats(v: u64, mut out: ViewStats) -> i32 = "bv_view_get_stats"
     fn view_close(v: u64) -> i32 = "bv_view_close"
+    fn tray_open(title: [u8]) -> i32 = "bv_shell_tray_open"
+    fn tray_set(json: [u8]) -> i32 = "bv_shell_tray_set"
+    fn tray_poll(timeout_ms: u32) -> i32 = "bv_shell_tray_poll"
+    fn tray_close() -> i32 = "bv_shell_tray_close"
     fn data_dir(mut buf: [u8]) -> i32 = "bv_shell_data_dir"
 }
 

@@ -74,3 +74,23 @@ pub fn sessions(text: [u8]) -> bloodvnc.ui.Net fails { std.json.Bad } {
     }
     .Sessions { state, monitors, workspaces }
 }
+
+/// The tray's menu. The numbers come back when a person picks a line.
+pub fn tray_menu(s: bloodvnc.ui.State) -> str {
+    let share = if s.sharing { "Stop sharing" } else { "Share this computer" }
+    let status = if s.peers.len() > 0 { "connected" } else { "idle" }
+    let kick = if s.peers.len() > 0 { ",{\"id\":3,\"text\":\"Disconnect ${quoted(s.peers[0].name)}\"}" } else { "" }
+    "{\"status\":\"$status\",\"items\":[{\"id\":1,\"text\":\"Open BloodVNC\"},{\"id\":0},{\"id\":2,\"text\":\"$share\"}$kick,{\"id\":0},{\"id\":4,\"text\":\"Quit\"}]}"
+}
+
+/// Another computer chose this name, so it can't be allowed to end the string early.
+priv fn quoted(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 { continue }
+        if b == 34 || b == 92 { out.push_byte(92) }
+        out.push_byte(b)
+    }
+    out.into_str_lossy()
+}

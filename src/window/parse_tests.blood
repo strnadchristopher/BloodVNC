@@ -22,3 +22,19 @@ test "a session list keeps offsets and hidden workspaces" {
         _ => assert false
     }
 }
+
+test "a peer's name can't break the tray menu" {
+    let s = bloodvnc.ui.State { peers: [bloodvnc.ui.Peer { id: 1, name: "a\"}]\\\n" }] }
+    assert std.text.contains(tray_menu(s), "\"Disconnect a\\\"}]\\\\\"}")
+}
+
+test "closing hides the window only when the tray can bring it back" {
+    let s = bloodvnc.ui.State {}
+    bloodvnc.ui.tray_is(mut s, true)
+    bloodvnc.ui.update(mut s, .Closed)
+    assert !s.shown && !s.done
+    bloodvnc.ui.tray_is(mut s, false)
+    assert s.shown
+    bloodvnc.ui.update(mut s, .Closed)
+    assert s.done
+}

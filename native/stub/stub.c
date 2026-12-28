@@ -68,9 +68,16 @@ int32_t bv_view_cursor(uint64_t v, const bv_cursor *c, const uint8_t *b, size_t 
 int32_t bv_view_overlay(uint64_t v, int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *b, size_t n) { return 0; }
 int32_t bv_view_get_stats(uint64_t v, bv_view_stats *o) { memset(o, 0, sizeof *o); o->last_id = shown; o->dropped = bad; o->presented_at_ns = now(); return 0; }
 int32_t bv_view_close(uint64_t v) { fprintf(stderr, "stub view: shown %llu bad %llu\n", (unsigned long long)shown, (unsigned long long)bad); return 0; }
-int32_t bv_shell_tray_open(const uint8_t *t, size_t n) { return BV_E_UNSUPPORTED; }
-int32_t bv_shell_tray_set(const uint8_t *j, size_t n) { return BV_E_UNSUPPORTED; }
-int32_t bv_shell_tray_poll(uint32_t ms) { nap(ms); return 0; }
+/* A tray only when BV_STUB_TRAY names a file: the menu is written there, and a test clicks by writing an id to FILE.click. */
+int32_t bv_shell_tray_open(const uint8_t *t, size_t n) { return getenv("BV_STUB_TRAY") ? 0 : BV_E_UNSUPPORTED; }
+int32_t bv_shell_tray_set(const uint8_t *j, size_t n) { FILE *f = fopen(getenv("BV_STUB_TRAY"), "w"); if (!f) return BV_E_FAIL; fwrite(j, 1, n, f); fclose(f); return 0; }
+int32_t bv_shell_tray_poll(uint32_t ms) {
+  char p[512]; int id = 0; nap(ms); snprintf(p, sizeof p, "%s.click", getenv("BV_STUB_TRAY"));
+  FILE *f = fopen(p, "r"); if (!f) return 0;
+  if (fscanf(f, "%d", &id) != 1) id = 0;
+  fclose(f); if (id) remove(p);
+  return id;
+}
 int32_t bv_shell_tray_close(void) { return 0; }
 int32_t bv_shell_autostart(int32_t a) { return BV_E_UNSUPPORTED; }
 int32_t bv_shell_service(int32_t a) { return 0; }

@@ -27,6 +27,15 @@ $bad = 0
 function Check($name, $ok) { if ($ok) { "ok    $name" } else { "FAIL  $name"; $script:bad++ } }
 function Viewers { @(Get-CimInstance Win32_Process -Filter "Name='bloodvnc.exe'" | Where-Object { $_.CommandLine -match '[" ]view[" ]' }) }
 
+# With a tray icon, closing hides the window. Without one there'd be no way back, so it ends.
+function Tray($app) { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id)" | Where-Object { $_.CommandLine -match '[" ]tray' }).Count -gt 0 }
+function CloseIt($app, $name) {
+  $app.Refresh(); $tray = Tray $app; "tray icon: $tray"
+  $app.CloseMainWindow() | Out-Null; Start-Sleep 4; $app.Refresh()
+  if ($tray) { Check "$name goes to the tray" (-not $app.HasExited -and $app.MainWindowHandle -eq [IntPtr]::Zero) } else { Check "$name ends without a tray" $app.HasExited }
+  $tray
+}
+
 $env:BLOODVNC_DATA = "$PWD\h"
 $server = Start-Process "$PWD\bloodvnc.exe" 'host' -PassThru -RedirectStandardOutput out\w-host.txt -RedirectStandardError out\w-host-err.txt
 Start-Sleep 3
@@ -50,8 +59,8 @@ Viewers | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep 2; Shot 'w4-lost'
 $cpu = (Get-Process -Id $win.Id).CPU; Start-Sleep 10; $win.Refresh()
 "idle window: $([math]::Round((Get-Process -Id $win.Id).CPU - $cpu, 3)) CPU seconds in 10 s, $([int]($win.WorkingSet64 / 1MB)) MB"
-$win.CloseMainWindow() | Out-Null; Start-Sleep 3
-Check 'closing the window ends it' $win.HasExited
+CloseIt $win 'closing the window' | Where-Object { $_ -is [string] }
+Stop-Process $win -Force -ErrorAction SilentlyContinue
 
 # First meeting: a computer that has never paired, a wrong code, then the right one. All typed in the window.
 New-Item -ItemType Directory -Force n | Out-Null
@@ -82,8 +91,12 @@ $p.X = $r.Rt - 69; $p.Y = $r.B - 58; [W]::ClientToScreen($h, [ref]$p) | Out-Null
 Start-Sleep 5; Shot 'w8-sharing'
 $env:BLOODVNC_DATA = "$PWD\v"; & .\bloodvnc.exe list 127.0.0.1 | Out-Null
 Check 'the switch really shares this computer' ($LASTEXITCODE -eq 0)
-$share.CloseMainWindow() | Out-Null; Start-Sleep 4
-Check 'closing the window stops sharing' (@(Get-Process bloodvnc -ErrorAction SilentlyContinue).Count -eq 0)
+$said = CloseIt $share 'closing while sharing'; $said | Where-Object { $_ -is [string] }
+& .\bloodvnc.exe list 127.0.0.1 | Out-Null
+Check 'sharing lasts exactly as long as the app' (($LASTEXITCODE -eq 0) -eq $said[-1])
+Shot 'w9-closed'
+Stop-Process $share -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+Check 'nothing is left when the app dies' (@(Get-Process bloodvnc -ErrorAction SilentlyContinue).Count -eq 0)
 Stop-Process $win, $share, $server -Force -ErrorAction SilentlyContinue
 Get-Content out\w-*-err.txt, out\w-host.txt
 exit $bad

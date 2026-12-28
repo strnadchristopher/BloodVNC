@@ -14,6 +14,7 @@ pub struct Look {
     red_hover: ui.Color
     on_red: ui.Color
     knob: ui.Color
+    mark: ui.Color
 }
 
 pub fn look(light: bool) -> bloodvnc.ui.Look {
@@ -24,7 +25,7 @@ pub fn look(light: bool) -> bloodvnc.ui.Look {
             line: ui.Color.from_rgb(0xdedcd8, 1.0), text: ui.Color.from_rgb(0x191817, 1.0)
             quiet: ui.Color.from_rgb(0x65625e, 1.0), red: ui.Color.from_rgb(0xc4162a, 1.0)
             red_hover: ui.Color.from_rgb(0xab1023, 1.0), on_red: ui.Color.from_rgb(0xffffff, 1.0)
-            knob: ui.Color.from_rgb(0xffffff, 1.0)
+            knob: ui.Color.from_rgb(0xffffff, 1.0), mark: ui.Color.from_rgb(0xc4162a, 1.0)
         }
     }
     Look {
@@ -33,11 +34,12 @@ pub fn look(light: bool) -> bloodvnc.ui.Look {
         line: ui.Color.from_rgb(0x2e2c2b, 1.0), text: ui.Color.from_rgb(0xf3f1ee, 1.0)
         quiet: ui.Color.from_rgb(0xa09c97, 1.0), red: ui.Color.from_rgb(0xcf2338, 1.0)
         red_hover: ui.Color.from_rgb(0xdf3449, 1.0), on_red: ui.Color.from_rgb(0xffffff, 1.0)
-        knob: ui.Color.from_rgb(0xffffff, 1.0)
+        knob: ui.Color.from_rgb(0xffffff, 1.0), mark: ui.Color.from_rgb(0xe0344a, 1.0)
     }
 }
 
 pub const EDGE: f32 = 32.0
+pub const ROW: f32 = 64.0
 pub const SMALL: f32 = 13.0
 pub const BODY: f32 = 15.0
 pub const LARGE: f32 = 20.0

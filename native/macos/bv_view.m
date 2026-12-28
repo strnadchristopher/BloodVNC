@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #include <os/lock.h>
+#include <stdatomic.h>
 
 static NSString *const kShader = @
     "#include <metal_stdlib>\n"
@@ -65,6 +66,14 @@ typedef struct { float rect[4]; float src[2]; float full, pad; } uniforms;
     BVDecoder *_decoder;
     uint32_t _flags;
     BOOL _hidden, _grabbing, _overlayHover;
+    BOOL _wantFull, _turning;            // full screen asked for; macOS is animating a change
+    BOOL _captured, _offUnread, _offFresh;
+    NSTimeInterval _capturedAt;
+    uint32_t _buttons;                   // held on the host's picture
+    NSMutableArray *_watching;           // observers that end capture
+    dispatch_source_t _guard;
+    _Atomic BOOL _holding;               // the local pointer is hidden and frozen
+    _Atomic uint64_t _polledAt;
     void *_hotkeyMode;
     NSMutableArray<NSValue *> *_events;  // main thread
     NSMutableIndexSet *_down;            // HID usages held
@@ -76,6 +85,9 @@ typedef struct { float rect[4]; float src[2]; float full, pad; } uniforms;
     id<MTLTexture> _overlay;
     CGRect _overlayRect;  // window pixels
     CGSize _drawable, _source;
+    BOOL _drawPointer;    // captured, so the host's pointer is drawn by us
+    id<MTLTexture> _pointer;
+    bv_cursor _pointerAt;
     bv_view_stats _stats;
 }
 
@@ -156,7 +168,8 @@ typedef struct { float rect[4]; float src[2]; float full, pad; } uniforms;
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [self measure];
-    [self setFlags:c->flags];
+    [self watch];
+    [self setFlags:c->flags & ~BV_VIEW_CAPTURE];
     return self;
 }
 
@@ -166,6 +179,17 @@ typedef struct { float rect[4]; float src[2]; float full, pad; } uniforms;
         bv_event last;
         [_events.lastObject getValue:&last size:sizeof last];
         if (last.type == BV_EV_INPUT && last.input.type == BV_IN_MOVE) [_events removeLastObject];
+    }
+    // Relative motion adds up instead: every count matters.
+    if (e.type == BV_EV_INPUT && e.input.type == BV_IN_REL_MOVE && _events.count) {
+        bv_event last;
+        int32_t x, y;
+        [_events.lastObject getValue:&last size:sizeof last];
+        if (last.type == BV_EV_INPUT && last.input.type == BV_IN_REL_MOVE && !__builtin_add_overflow(last.input.x, e.input.x, &x) &&
+            !__builtin_add_overflow(last.input.y, e.input.y, &y)) {
+            e.input.x = x, e.input.y = y;
+            [_events removeLastObject];
+        }
     }
     [_events addObject:[NSValue valueWithBytes:&e objCType:@encode(bv_event)]];
 }
@@ -210,6 +234,8 @@ static CGRect fit(CGSize src, CGSize dst) {
     id<MTLTexture> ov = _overlay;
     CGRect or = _overlayRect;
     CGSize dst = _drawable;
+    id<MTLTexture> ptr = _drawPointer && _pointerAt.visible ? _pointer : nil;
+    bv_cursor at_ptr = _pointerAt;
     os_unfair_lock_unlock(&_mu);
     id<CAMetalDrawable> d = [_layer nextDrawable];
     if (!d) { if (pb) CVPixelBufferRelease(pb); return; }
@@ -242,6 +268,16 @@ static CGRect fit(CGSize src, CGSize dst) {
         [en setFragmentTexture:CVMetalTextureGetTexture(tc) atIndex:1];
         [en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     }
+    if (ptr && src.width > 0) {
+        CGRect v = fit(src, dst);
+        CGFloat k = v.size.width / src.width;
+        uniforms u = place(CGRectMake(round(v.origin.x + at_ptr.x / 65535.0 * (v.size.width - 1) - at_ptr.hot_x * k),
+                                      round(v.origin.y + at_ptr.y / 65535.0 * (v.size.height - 1) - at_ptr.hot_y * k), ptr.width * k, ptr.height * k));
+        [en setRenderPipelineState:_image];
+        [en setVertexBytes:&u length:sizeof u atIndex:0];
+        [en setFragmentTexture:ptr atIndex:0];
+        [en drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
     if (ov) {
         uniforms u = place(or);
         [en setRenderPipelineState:_image];
@@ -272,7 +308,10 @@ static CGRect fit(CGSize src, CGSize dst) {
     uint64_t t0 = bvm_now_ns();
     int32_t st = 0;
     CVPixelBufferRef pb = [_decoder decode:data length:len info:info status:&st];
-    if (!pb) return st;
+    if (!pb) {
+        if (st != BV_E_AGAIN && _holding) dispatch_async(dispatch_get_main_queue(), ^{ [self uncapture:3]; });
+        return st;
+    }
     uint64_t t1 = bvm_now_ns();
     os_unfair_lock_lock(&_mu);
     if (_latest) CVPixelBufferRelease(_latest);
@@ -298,6 +337,7 @@ static CGRect fit(CGSize src, CGSize dst) {
 
 - (void)releaseAll {
     [_down removeAllIndexes];
+    _buttons = 0;
     [self input:(bv_input){.type = BV_IN_RELEASE_ALL}];
 }
 
@@ -309,20 +349,143 @@ static CGRect fit(CGSize src, CGSize dst) {
     [self input:(bv_input){.type = BV_IN_KEY, .code = usage, .value = v}];
 }
 
+// ---- Capture ----
+// The pointer is hidden and cut loose from the mouse, so it can't leave the window; raw counts go to the host.
+
+- (int32_t)capture {
+    if (_hidden) return bvm_fail(BV_E_UNSUPPORTED, @"a hidden window can't capture the mouse");
+    if (!_window.isKeyWindow || !NSApp.isActive) return bvm_fail(BV_E_AGAIN, @"the window isn't in front");
+    if (_offUnread) return bvm_fail(BV_E_AGAIN, @"the mouse was just released");
+    _buttons = 0;
+    if (_overlayHover) {
+        _overlayHover = NO;
+        [self push:(bv_event){.type = BV_EV_OVERLAY, .c = 3}];
+    }
+    CGWarpMouseCursorPosition([self restingPoint:NO]);  // clicks land here, so keep it off the title bar
+    if (CGAssociateMouseAndMouseCursorPosition(false)) {
+        CGAssociateMouseAndMouseCursorPosition(true);
+        return bvm_fail(BV_E_UNSUPPORTED, @"macOS wouldn't hand over the mouse");
+    }
+    CGDisplayHideCursor(kCGNullDirectDisplay);
+    _captured = YES;
+    _capturedAt = NSProcessInfo.processInfo.systemUptime;
+    atomic_store(&_polledAt, bvm_now_ns());
+    atomic_store(&_holding, YES);
+    [self pointerDrawn:YES];
+    // If this thread hangs, no shortcut could be read. Give the pointer back from another one.
+    __weak BVView *weak = self;
+    _guard = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    dispatch_source_set_timer(_guard, DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(_guard, ^{
+        BVView *v = weak;
+        if (v && bvm_now_ns() - atomic_load(&v->_polledAt) > NSEC_PER_SEC) [v freePointer];
+    });
+    dispatch_resume(_guard);
+    [self push:(bv_event){.type = BV_EV_CAPTURE, .a = 1}];
+    return 0;
+}
+
+// Any thread. Does its work once per capture.
+- (void)freePointer {
+    if (!atomic_exchange(&_holding, NO)) return;
+    CGAssociateMouseAndMouseCursorPosition(true);
+    CGDisplayShowCursor(kCGNullDirectDisplay);
+}
+
+// why: 1 user, 2 focus lost, 3 error, 4 bv_view_set. Nothing here waits for the network or for Blood.
+- (void)uncapture:(int32_t)why {
+    if (!_captured) return;
+    _captured = NO;
+    if (_holding) CGWarpMouseCursorPosition([self restingPoint:YES]);
+    [self freePointer];
+    dispatch_source_cancel(_guard);
+    _guard = nil;
+    [self pointerDrawn:NO];
+    [self grab:(_flags & BV_VIEW_GRAB_KEYS) && _window.isKeyWindow];
+    _offUnread = YES, _offFresh = YES;
+    [self releaseAll];
+    [self push:(bv_event){.type = BV_EV_CAPTURE, .a = 0, .b = why}];
+}
+
+- (void)pointerDrawn:(BOOL)on {
+    os_unfair_lock_lock(&_mu);
+    _drawPointer = on;
+    os_unfair_lock_unlock(&_mu);
+    [self redraw];
+}
+
+// Where the host's pointer is on this screen, or the middle of the picture. CoreGraphics coordinates.
+- (CGPoint)restingPoint:(BOOL)follow {
+    os_unfair_lock_lock(&_mu);
+    CGRect r = fit(_source, _drawable);
+    CGFloat h = _drawable.height;
+    bv_cursor c = _pointerAt;
+    os_unfair_lock_unlock(&_mu);
+    BOOL seen = follow && c.visible;
+    NSPoint p = NSMakePoint(r.origin.x + r.size.width * (seen ? c.x / 65535.0 : 0.5), h - r.origin.y - r.size.height * (seen ? c.y / 65535.0 : 0.5));
+    p = [_window convertPointToScreen:[_content convertPoint:[_content convertPointFromBacking:p] toView:nil]];
+    return CGPointMake(p.x, NSMaxY(NSScreen.screens.firstObject.frame) - p.y);
+}
+
+- (void)watch {
+    _watching = [NSMutableArray new];
+    __weak BVView *weak = self;
+    void (^off)(NSNotification *) = ^(NSNotification *n) { [weak uncapture:2]; };
+    NSNotificationCenter *here = NSNotificationCenter.defaultCenter, *space = NSWorkspace.sharedWorkspace.notificationCenter;
+    NSDistributedNotificationCenter *all = NSDistributedNotificationCenter.defaultCenter;
+    void (^on)(NSNotificationCenter *, NSString *, id) = ^(NSNotificationCenter *c, NSString *name, id of) {
+        [self->_watching addObject:@[ c, [c addObserverForName:name object:of queue:nil usingBlock:off] ]];
+    };
+    on(here, NSApplicationDidResignActiveNotification, nil);
+    on(here, NSWindowWillMiniaturizeNotification, _window);
+    on(space, NSWorkspaceSessionDidResignActiveNotification, nil);
+    on(space, NSWorkspaceScreensDidSleepNotification, nil);
+    on(space, NSWorkspaceWillSleepNotification, nil);
+    on(all, @"com.apple.screenIsLocked", nil);
+}
+
+// 1 bar, 2 full screen, 3 disconnect, 4 capture; 0 when it isn't one of ours. Control-Option-Shift and nothing
+// else, with the key that types the letter or the one in its US position.
+static int32_t hotkey(NSEvent *e) {
+    NSEventModifierFlags all = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
+    if ((e.modifierFlags & (all | NSEventModifierFlagCommand)) != all) return 0;
+    NSString *t = [e charactersByApplyingModifiers:0].lowercaseString;
+    NSRange at = t.length == 1 ? [@"bfqz" rangeOfString:t] : NSMakeRange(NSNotFound, 0);
+    if (at.location != NSNotFound) return (int32_t)at.location + 1;
+    switch (e.keyCode) {
+    case kVK_ANSI_B: return 1;
+    case kVK_ANSI_F: return 2;
+    case kVK_ANSI_Q: return 3;
+    case kVK_ANSI_Z: return 4;
+    default: return 0;
+    }
+}
+
+// Raw counts since the last event, without pointer acceleration.
+- (void)relative:(NSEvent *)e {
+    if (e.timestamp <= _capturedAt) return;  // from before, or our own jump to the middle
+    CGEventRef c = e.CGEvent;
+    double x = c ? CGEventGetDoubleValueField(c, kCGEventUnacceleratedPointerMovementX) : 0;
+    double y = c ? CGEventGetDoubleValueField(c, kCGEventUnacceleratedPointerMovementY) : 0;
+    if (!x && !y) x = e.deltaX, y = e.deltaY;  // devices that report none
+    x = MIN(32000, MAX(-32000, x)), y = MIN(32000, MAX(-32000, y));
+    if (x || y) [self input:(bv_input){.type = BV_IN_REL_MOVE, .x = (int32_t)lround(x * 65536), .y = (int32_t)lround(y * 65536)}];
+}
+
 // Returns YES when the event was ours and AppKit must not see it.
 - (BOOL)handle:(NSEvent *)e {
-    if (e.window != _window || !_window.isKeyWindow) return NO;
+    if (!_window.isKeyWindow || (e.window != _window && !(_captured && !e.window))) return NO;
     switch (e.type) {
     case NSEventTypeKeyDown: {
-        NSEventModifierFlags all = NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
-        if ((e.modifierFlags & all) == all && !e.isARepeat) {
-            int32_t a = e.keyCode == kVK_ANSI_B ? 1 : e.keyCode == kVK_ANSI_F ? 2 : e.keyCode == kVK_ANSI_D ? 3 : 0;
-            if (a) {
-                [self releaseAll];
-                [self push:(bv_event){.type = BV_EV_HOTKEY, .a = a}];
-                return YES;
-            }
+        int32_t hot = hotkey(e);
+        if (hot) {
+            if (e.isARepeat) return YES;
+            if (hot == 4 && _captured) { [self uncapture:1]; return YES; }
+            [self releaseAll];
+            [self push:(bv_event){.type = BV_EV_HOTKEY, .a = hot}];
+            return YES;
         }
+        if (e.isARepeat && ![_down containsIndex:bvm_mac_to_hid(e.keyCode)]) return YES;  // its press wasn't sent either
         [self key:bvm_mac_to_hid(e.keyCode) value:e.isARepeat ? 2 : 1];
         return YES;
     }
@@ -365,12 +528,23 @@ static CGRect fit(CGSize src, CGSize dst) {
     case NSEventTypeScrollWheel: break;
     default: return NO;
     }
+    uint32_t held = value >= 0 ? 1u << code : 0;
+    if (_captured) {
+        if (value == 1) _buttons |= held;
+        else if (!value && !(_buttons & held)) return YES;
+        else if (!value) _buttons &= ~held;
+        if (value >= 0) [self input:(bv_input){.type = BV_IN_BUTTON, .code = (uint32_t)code, .value = value, .flags = BV_IN_NO_POS}];
+        else if (e.type == NSEventTypeScrollWheel) [self scroll:e flags:BV_IN_NO_POS];
+        else [self relative:e];
+        return YES;
+    }
     NSPoint p = [self pixel:e];
     BOOL inside = p.x >= 0 && p.y >= 0 && p.x < _drawable.width && p.y < _drawable.height;
     if (!inside && value == 1) return NO;  // title bar and resize edges stay the window's
 
     os_unfair_lock_lock(&_mu);
-    BOOL over = _overlay && CGRectContainsPoint(_overlayRect, p);
+    // A drag that began on the picture stays the picture's, so its release reaches the host.
+    BOOL over = !_buttons && _overlay && CGRectContainsPoint(_overlayRect, p);
     CGRect or = _overlayRect, r = fit(_source, _drawable);
     os_unfair_lock_unlock(&_mu);
     if (over || _overlayHover) {
@@ -382,23 +556,54 @@ static CGRect fit(CGSize src, CGSize dst) {
     int32_t x = (int32_t)lround(MIN(1, MAX(0, (p.x - r.origin.x) / MAX(1, r.size.width - 1))) * 65535);
     int32_t y = (int32_t)lround(MIN(1, MAX(0, (p.y - r.origin.y) / MAX(1, r.size.height - 1))) * 65535);
     if (e.type == NSEventTypeScrollWheel) {
-        // Trackpads report points; one wheel notch is about ten of them.
-        CGFloat k = e.hasPreciseScrollingDeltas ? 12 : 120;
-        int32_t sx = (int32_t)lround(-e.scrollingDeltaX * k), sy = (int32_t)lround(-e.scrollingDeltaY * k);
-        if (sx || sy) [self input:(bv_input){.type = BV_IN_SCROLL, .x = sx, .y = sy}];
+        [self scroll:e flags:0];
         return YES;
     }
+    if (!value && !(_buttons & held)) return YES;  // pressed on the bar, or before a release
+    if (value >= 0) _buttons ^= held;
     if (value >= 0) [self input:(bv_input){.type = BV_IN_BUTTON, .code = (uint32_t)code, .x = x, .y = y, .value = value}];
     else [self input:(bv_input){.type = BV_IN_MOVE, .x = x, .y = y}];
     return YES;
 }
 
-- (void)setFlags:(uint32_t)f {
+- (void)scroll:(NSEvent *)e flags:(uint32_t)f {
+    // Trackpads report points; one wheel notch is about ten of them.
+    CGFloat k = e.hasPreciseScrollingDeltas ? 12 : 120;
+    int32_t sx = (int32_t)lround(-e.scrollingDeltaX * k), sy = (int32_t)lround(-e.scrollingDeltaY * k);
+    if (sx || sy) [self input:(bv_input){.type = BV_IN_SCROLL, .x = sx, .y = sy, .flags = f}];
+}
+
+- (int32_t)setFlags:(uint32_t)f {
     _flags = f;
-    if (_hidden) return;
-    BOOL isFull = (_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
-    if (isFull != ((f & BV_VIEW_FULLSCREEN) != 0)) [_window toggleFullScreen:nil];
-    [self grab:(f & BV_VIEW_GRAB_KEYS) && _window.isKeyWindow];
+    if (_hidden) return f & BV_VIEW_CAPTURE ? [self capture] : 0;
+    _wantFull = (f & BV_VIEW_FULLSCREEN) != 0;
+    [self turn];
+    int32_t st = 0;
+    if (!(f & BV_VIEW_CAPTURE)) [self uncapture:4];
+    else if (!_captured) st = [self capture];
+    [self grab:((f & BV_VIEW_GRAB_KEYS) || _captured) && _window.isKeyWindow];
+    return st;
+}
+
+// macOS ignores a request made while it is still animating the last one, so ask again when that ends.
+- (void)turn {
+    if (!_turning && _wantFull != ((_window.styleMask & NSWindowStyleMaskFullScreen) != 0)) [_window toggleFullScreen:nil];
+}
+- (void)turned:(BOOL)full {
+    _turning = NO;
+    [self push:(bv_event){.type = BV_EV_FULLSCREEN, .a = full}];
+    if (_captured) CGWarpMouseCursorPosition([self restingPoint:NO]);
+    [self turn];
+}
+- (void)windowWillEnterFullScreen:(NSNotification *)n { _turning = _wantFull = YES; }
+- (void)windowWillExitFullScreen:(NSNotification *)n { _turning = YES, _wantFull = NO; }
+- (void)windowDidEnterFullScreen:(NSNotification *)n { [self turned:YES]; }
+- (void)windowDidExitFullScreen:(NSNotification *)n { [self turned:NO]; }
+- (void)windowDidFailToEnterFullScreen:(NSWindow *)w { _wantFull = NO; [self turned:NO]; }
+- (void)windowDidFailToExitFullScreen:(NSWindow *)w { _wantFull = YES; [self turned:YES]; }
+// The menu bar would slide over our own bar at the top edge, so it stays away.
+- (NSApplicationPresentationOptions)window:(NSWindow *)w willUseFullScreenPresentationOptions:(NSApplicationPresentationOptions)o {
+    return NSApplicationPresentationFullScreen | NSApplicationPresentationHideMenuBar | NSApplicationPresentationHideDock;
 }
 
 // Sends system shortcuts such as Cmd-Tab to the remote machine. macOS honours it only with Accessibility approval.
@@ -409,7 +614,7 @@ static CGRect fit(CGSize src, CGSize dst) {
     else if (_hotkeyMode) { PopSymbolicHotKeyMode(_hotkeyMode); _hotkeyMode = NULL; }
 }
 
-- (BOOL)windowShouldClose:(NSWindow *)w { [self push:(bv_event){.type = BV_EV_CLOSE}]; return NO; }
+- (BOOL)windowShouldClose:(NSWindow *)w { [self uncapture:2]; [self push:(bv_event){.type = BV_EV_CLOSE}]; return NO; }
 - (void)windowDidResize:(NSNotification *)n { [self measure]; }
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { [self measure]; }
 - (void)windowDidBecomeKey:(NSNotification *)n {
@@ -417,12 +622,19 @@ static CGRect fit(CGSize src, CGSize dst) {
     [self grab:(_flags & BV_VIEW_GRAB_KEYS) != 0];
 }
 - (void)windowDidResignKey:(NSNotification *)n {
+    [self uncapture:2];
     [self grab:NO];
     [self releaseAll];
     [self push:(bv_event){.type = BV_EV_FOCUS, .a = 0}];
 }
 
 - (int32_t)poll:(uint32_t)ms events:(bv_event *)out max:(size_t)max {
+    atomic_store(&_polledAt, bvm_now_ns());
+    // The caller has now seen the last "off", so its next request for capture is a new one.
+    if (_offUnread && !_offFresh) _offUnread = NO;
+    // The guard freed the pointer while this thread hung, or focus went without a word.
+    if (_captured && !_holding) [self uncapture:3];
+    else if (_captured && (!_window.isKeyWindow || !NSApp.isActive)) [self uncapture:2];
     if (_hidden) {
         if (!_events.count && ms) [NSThread sleepForTimeInterval:ms / 1000.0];
     } else {
@@ -434,13 +646,20 @@ static CGRect fit(CGSize src, CGSize dst) {
             until = NSDate.distantPast;
         }
     }
+    atomic_store(&_polledAt, bvm_now_ns());
     size_t n = MIN(max, _events.count);
-    for (size_t i = 0; i < n; i++) [_events[i] getValue:&out[i] size:sizeof *out];
+    for (size_t i = 0; i < n; i++) {
+        [_events[i] getValue:&out[i] size:sizeof *out];
+        if (out[i].type == BV_EV_CAPTURE && !out[i].a) _offFresh = NO;
+    }
     [_events removeObjectsInRange:NSMakeRange(0, n)];
     return (int32_t)n;
 }
 
 - (void)close {
+    [self uncapture:4];
+    for (NSArray *w in _watching) [w[0] removeObserver:w[1]];
+    _watching = nil;
     [self grab:NO];
     _window.delegate = nil;
     [_window orderOut:nil];
@@ -476,7 +695,7 @@ int32_t bv_view_poll(uint64_t h, uint32_t ms, bv_event *ev, size_t max) {
     @autoreleasepool { VIEW(h); return [v poll:ms events:ev max:max]; }
 }
 int32_t bv_view_set(uint64_t h, uint32_t flags) {
-    @autoreleasepool { VIEW(h); [v setFlags:flags]; return 0; }
+    @autoreleasepool { VIEW(h); return [v setFlags:flags]; }
 }
 int32_t bv_view_title(uint64_t h, const uint8_t *title, size_t n) {
     @autoreleasepool {
@@ -492,6 +711,20 @@ int32_t bv_view_cursor(uint64_t h, const bv_cursor *c, const uint8_t *bgra, size
         VIEW(h);
         if (v->_hidden) return 0;
         NSCursor *cur = nil;
+        id<MTLTexture> drawn = nil;
+        if (c->visible && len && c->width && c->height && c->width <= 512 && c->height <= 512 && len >= (size_t)c->width * c->height * 4) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:c->width height:c->height mipmapped:NO];
+            drawn = [v->_layer.device newTextureWithDescriptor:td];
+            [drawn replaceRegion:MTLRegionMake2D(0, 0, c->width, c->height) mipmapLevel:0 withBytes:bgra bytesPerRow:c->width * 4];
+        }
+        os_unfair_lock_lock(&v->_mu);
+        bv_cursor seen = *c;
+        if (drawn) v->_pointer = drawn;
+        else seen.hot_x = v->_pointerAt.hot_x, seen.hot_y = v->_pointerAt.hot_y;  // position only
+        v->_pointerAt = seen;
+        BOOL draw = v->_drawPointer;
+        os_unfair_lock_unlock(&v->_mu);
+        if (draw) [v redraw];
         if (c->visible) {
             if (!len) return 0;  // position only; the local pointer already leads
             if (!c->width || !c->height || c->width > 512 || c->height > 512 || len < (size_t)c->width * c->height * 4)

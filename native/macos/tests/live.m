@@ -126,10 +126,10 @@ static void window_test(void) {
     CHECK(drain(v, 100, BV_EV_INPUT, &e) && e.input.type == BV_IN_KEY && e.input.code == 4 && e.input.value == 1, "A arrives as HID key 4");
     key(w, NSEventTypeKeyUp, 0, kVK_ANSI_A);
     CHECK(drain(v, 100, BV_EV_INPUT, &e) && e.input.code == 4 && !e.input.value, "and is released");
-    const int hot[3] = {kVK_ANSI_B, kVK_ANSI_F, kVK_ANSI_D};
-    for (int i = 0; i < 3; i++) {
-        key(w, NSEventTypeKeyDown, NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand, hot[i]);
-        CHECK(drain(v, 100, BV_EV_HOTKEY, &e) && e.a == i + 1, "Ctrl-Opt-Cmd-%c gives hotkey %d", "BFD"[i], e.a);
+    const int hot[4] = {kVK_ANSI_B, kVK_ANSI_F, kVK_ANSI_Q, kVK_ANSI_Z};
+    for (int i = 0; i < 4; i++) {
+        key(w, NSEventTypeKeyDown, NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift, hot[i]);
+        CHECK(drain(v, 100, BV_EV_HOTKEY, &e) && e.a == i + 1, "Ctrl-Opt-Shift-%c gives hotkey %d", "BFQZ"[i], e.a);
     }
     method_setImplementation(class_getInstanceMethod(NSWindow.class, @selector(isKeyWindow)), old);
 

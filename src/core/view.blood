@@ -15,6 +15,8 @@ pub struct ViewOptions {
     match_window: bool = false
     fullscreen: bool = false
     stats: bool = false
+    /// Give up on a connection attempt sooner. For retries.
+    hurry: bool = false
 }
 
 pub linear struct Joined { fd: std.os.Fd, opened: Opened, session: u32, sessions: Vec<u8> }
@@ -39,6 +41,8 @@ priv struct Seen {
     slow: std.sync.Atomic<bool>
     frames_in: std.sync.Mutex<Assembler>
     out: std.sync.Mutex<PacketSender>
+    /// The host ended this on purpose, so don't come back.
+    over: std.sync.Atomic<bool>
 }
 
 /// An address or a name, as something to connect to. IPv4 first: the video socket is IPv4.
@@ -56,9 +60,9 @@ priv fn locate(address: str, port: u16) -> std.sys.SocketAddr needs { std.sys.Dn
 pub fn join(dir: str, o: ViewOptions) -> Joined needs { std.sys.Dns, std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium } fails { ViewError } {
     let secret = try { device_key(dir)? } catch { _ => fail .Lost }
     let at = try { locate(o.address, o.port)? } catch { _ => fail .Unreachable }
-    let fd = try { std.sys.Net.connect(at, .Some(std.os.Timespec { sec: 5, nsec: 0 }))? } catch { _ => fail .Unreachable }
+    let fd = try { std.sys.Net.connect(at, .Some(std.os.Timespec { sec: if o.hurry { 2 } else { 5 }, nsec: 0 }))? } catch { _ => fail .Unreachable }
     errdefer shut(move fd)
-    let (opened, session, sessions) = try { with_timeout(std.time.seconds(20)) { greet(dir, o, secret, fd)? } } catch {
+    let (opened, session, sessions) = try { with_timeout(std.time.seconds(if o.hurry { 4 } else { 20 })) { greet(dir, o, secret, fd)? } } catch {
         std.tasks.Timeout { .. } => fail .Unreachable,
         ViewError.HostChanged => fail .HostChanged,
         ViewError.NotPaired => fail .NotPaired,
@@ -115,7 +119,49 @@ priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened,
 pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let cfg = o.config
     cfg.codecs = Native.view_codecs().to_u32()
-    let Joined { fd, opened, session, .. } = join(dir, o)?
+    let first = join(dir, o)?
+    let handle = [0u64]
+    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: 2 | (if o.fullscreen { 1 } else { 0 }) }
+    if Native.view_open(shape, std.bytes.of_str("${o.address} - BloodVNC"), mut handle) < 0 { leave(move first); fail .Window }
+    let window = handle[0]
+    defer { let _ = Native.view_close(window) }
+
+    if view_session(move first, o, window, mut cfg)? { return }
+    // The connection dropped. Keep the window, with its last picture, and keep trying until it is closed.
+    let again = o
+    again.code = ""
+    again.hurry = true
+    let wait: u64 = 300
+    loop {
+        let _ = Native.view_title(window, std.bytes.of_str("Reconnecting to ${o.address} - BloodVNC"))
+        if closed_while_waiting(window, wait) { return }
+        wait = std.num.min(wait * 2, 3_000)
+        let next = try { join(dir, again)? } catch {
+            ViewError.HostChanged => fail .HostChanged,
+            ViewError.NotPaired => fail .NotPaired,
+            _ => continue,
+        }
+        let _ = Native.view_title(window, std.bytes.of_str("${o.address} - BloodVNC"))
+        wait = 300
+        if view_session(move next, o, window, mut cfg)? { return }
+    }
+}
+
+/// Keeps the window alive between attempts. True when the user closed it.
+priv fn closed_while_waiting(window: u64, ms: u64) -> bool needs { std.sys.Clock, Native } {
+    let events = Vec.filled<ViewEvent>(64, ViewEvent {})
+    let until = now_ns() + ms * 1_000_000
+    while now_ns() < until {
+        let n = Native.view_poll(window, 50, mut events.items.slice_mut(0, 64))
+        if n < 0 { return true }
+        for i in 0..n.to_u64() { if events[i].kind == 3 || (events[i].kind == 6 && events[i].a == 3) { return true } }
+    }
+    false
+}
+
+/// One connection, start to end. True when it ended on purpose, false when it dropped.
+priv fn view_session(move j: Joined, o: ViewOptions, window: u64, mut cfg: StreamConfig) -> bool needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
+    let Joined { fd, opened, session, .. } = move j
     defer shut(move fd)
     let Opened { tx, rx, udp_send, udp_recv, .. } = move opened
     let udp = try {
@@ -128,18 +174,12 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
     } catch { _ => fail .Lost }
     defer shut(move udp)
 
-    let handle = [0u64]
-    let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: 2 | (if o.fullscreen { 1 } else { 0 }) }
-    if Native.view_open(shape, std.bytes.of_str("${o.address} - BloodVNC"), mut handle) < 0 { fail .Window }
-    let window = handle[0]
-    defer { let _ = Native.view_close(window) }
-
     let s = Seen {
         tx: std.sync.Mutex.new(move tx), alive: std.sync.Atomic.new(true), epoch: std.sync.Atomic.new<u64>(0), last: std.sync.Atomic.new<u64>(0),
         video: std.sync.Atomic.new<u64>(0), offset: std.sync.Atomic.new<i64>(0), rtt: std.sync.Atomic.new<u64>(0), frames: std.sync.Atomic.new<u64>(0),
         bytes: std.sync.Atomic.new<u64>(0), age_sum: std.sync.Atomic.new<u64>(0), age_max: std.sync.Atomic.new<u64>(0), lost: std.sync.Atomic.new<u64>(0),
         asked_at: std.sync.Atomic.new<u64>(0), repairs: std.sync.Atomic.new<u64>(0), slow: std.sync.Atomic.new(true),
-        frames_in: std.sync.Mutex.new(assembler()), out: std.sync.Mutex.new(packet_sender(session, udp_send.clone())),
+        frames_in: std.sync.Mutex.new(assembler()), out: std.sync.Mutex.new(packet_sender(session, udp_send.clone())), over: std.sync.Atomic.new(false),
     }
     defer {
         let Seen { tx, frames_in, out, .. } = move s
@@ -160,13 +200,14 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
                 }
             } catch { _ => {} }
         }
-        let by_user = window_loop(s, fd, window, cfg, o.match_window)
+        let by_user = window_loop(s, fd, window, mut cfg, o.match_window)
         s.alive.store(false, .Release)
         if by_user { try { tell(s, fd, MSG_BYE, b"")? } catch { _ => {} } }
         std.tasks.Task.cancel(move net)
         by_user
     }
-    if !closed { fail .Lost }
+    if !closed && s.over.load(.Acquire) { fail .Lost }
+    closed
 }
 
 priv fn tell(s: Seen, fd: std.os.Fd, kind: u8, body: [u8]) needs { std.sys.Net, Sodium } fails { LinkError } {
@@ -174,8 +215,7 @@ priv fn tell(s: Seen, fd: std.os.Fd, kind: u8, body: [u8]) needs { std.sys.Net, 
 }
 
 /// Runs the window on this thread. Returns whether the user closed it.
-priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, base: StreamConfig, match_window: bool) -> bool needs { std.sys.Net, std.sys.Clock, Sodium, Native } {
-    let cfg = base
+priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, match_window: bool) -> bool needs { std.sys.Net, std.sys.Clock, Sodium, Native } {
     let start_at: u64 = if match_window { now_ns() + 150_000_000 } else { now_ns() }
     let events = Vec.filled<ViewEvent>(64, ViewEvent {})
     try {
@@ -322,9 +362,9 @@ priv fn view_control(s: Seen, fd: std.os.Fd, window: u64, move rx: LinkRx) needs
             MSG_STARTED | MSG_DENIED => {
                 let text = if m.kind == MSG_DENIED { m.body[0..] } else if m.body.len() > 4 { m.body[4..] } else { b"" }
                 if text.len() > 0 { try { std.sys.Stdio.write_err_bytes("host: ${clean_name(text)}\n")? } catch { _ => {} } }
-                if m.kind == MSG_DENIED { fail .Refused }
+                if m.kind == MSG_DENIED { s.over.store(true, .Release); fail .Refused }
             }
-            MSG_BYE => fail .Closed,
+            MSG_BYE => { s.over.store(true, .Release); fail .Closed }
             _ => {}
         }
     }

@@ -1,0 +1,68 @@
+# Builds the Windows download from source, then runs it on a clean Windows machine:
+# host, pairing, viewer and app window. That machine has no real GPU, so speed there means little.
+name: App
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 lld-19 llvm-19
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - name: Blood
+        run: |
+          cd "$RUNNER_TEMP"
+          n=blood-0.0.25-linux-x86_64.tar.gz
+          curl -fsSLO "https://github.com/anomalyco/blood/releases/download/v0.0.25/$n"
+          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  $n" | sha256sum -c
+          mkdir -p ~/.local/blood-0.0.25 unpack
+          tar xzf "$n" -C unpack
+          cp -a "$(dirname "$(find unpack -name blood -type f | head -1)")"/. ~/.local/blood-0.0.25/
+          ~/.local/blood-0.0.25/blood --version
+      - name: Windows SDK
+        run: |
+          v=0.10.0; n=xwin-$v-x86_64-unknown-linux-musl; u=https://github.com/Jake-Shadle/xwin/releases/download/$v
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$u/$n.tar.gz"
+          curl -fsSLO "$u/$n.tar.gz.sha256"
+          echo "$(cut -d' ' -f1 "$n.tar.gz.sha256")  $n.tar.gz" | sha256sum -c
+          tar xzf "$n.tar.gz"
+          "$n/xwin" --accept-license splat --output "$RUNNER_TEMP/sdk"
+          echo "BVNC_WINSDK=$RUNNER_TEMP/sdk" >> "$GITHUB_ENV"
+      - run: tools/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BloodVNC-windows-x64
+          path: build/bin/*.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: tools/smoke.ps1
+  run:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Host, pair, view, window
+        shell: powershell
+        run: ./smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: out

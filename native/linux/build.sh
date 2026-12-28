@@ -16,10 +16,11 @@ grep -qs bv_portal_host_open native/linux/portal/*.c && flags+=(-DBV_HAVE_PORTAL
 
 # Wayland protocol code
 # wayland.xml too: its interface tables are data, which run-time stubs can't forward
-for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml; do
+for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" \
+  "$(pkg-config --variable=pkgdatadir wayland-protocols)/staging/ext-data-control/ext-data-control-v1.xml" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml; do
   [ -e "$x" ] || continue; b=$(basename "$x" .xml)
   [ -e "$obj/$b-client.h" ] && continue
-  wayland-scanner client-header "$x" "$obj/$b-client.h"; wayland-scanner private-code "$x" "$obj/$b-proto.c"
+  [ "$(basename "$x")" = wayland.xml ] || wayland-scanner client-header "$x" "$obj/$b-client.h"; wayland-scanner private-code "$x" "$obj/$b-proto.c"
 done
 pids=()
 for f in native/linux/*.c native/linux/codec/bv_codec.c native/linux/x11/*.c native/linux/portal/*.c \

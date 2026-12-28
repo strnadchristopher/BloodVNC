@@ -1,0 +1,215 @@
+/// What the app window knows and what can happen to it. No drawing here.
+namespace bloodvnc.ui
+
+/// A machine this device has connected to before.
+pub struct Machine {
+    pub name: str
+    pub address: str
+}
+
+/// Position and size are what a person sees, after rotation.
+pub struct Monitor {
+    pub id: i64
+    pub name: str
+    pub x: f32
+    pub y: f32
+    pub width: f32
+    pub height: f32
+}
+
+pub struct Workspace {
+    pub id: i64
+    pub name: str
+    pub monitor: i64
+    pub visible: bool
+    pub title: str = ""
+}
+
+/// Someone connected to this computer.
+pub struct Peer {
+    pub id: u64
+    pub name: str
+}
+
+@derive(Copy, Eq)
+pub enum Screen { Home, Connecting, Pair, Pick }
+
+@derive(Copy, Eq)
+pub enum Trouble { None, BadAddress, Unreachable, WrongCode, CodeExpired, TooManyTries, Dropped, ShareFailed }
+
+/// `Asleep` covers a machine whose displays are off.
+@derive(Copy, Eq)
+pub enum Session { Ready, Locked, Login, Asleep }
+
+/// What to open on the other machine.
+@derive(Copy, Eq)
+pub enum Target {
+    Desktop
+    Monitor(i64)
+    Workspace(i64)
+    Login
+}
+
+/// Work for the caller of `update`, in order.
+pub enum Request {
+    Connect { address: str }
+    Pair { code: str }
+    Cancel
+    Open { target: bloodvnc.ui.Target }
+    Disconnect
+    Share { on: bool }
+    Kick { id: u64 }
+}
+
+/// News from the network side.
+pub enum Net {
+    NeedCode { name: str }
+    Connected { name: str }
+    Sessions { state: bloodvnc.ui.Session, monitors: Vec<bloodvnc.ui.Monitor>, workspaces: Vec<bloodvnc.ui.Workspace> }
+    Failed { why: bloodvnc.ui.Trouble }
+    Recents { machines: Vec<bloodvnc.ui.Machine> }
+    Sharing { on: bool, addresses: Vec<str>, code: str }
+    Peers { peers: Vec<bloodvnc.ui.Peer> }
+}
+
+pub enum Msg {
+    Address(str)
+    Code(str)
+    Submit
+    Pick(u64)
+    Back
+    Open(bloodvnc.ui.Target)
+    Disconnect
+    ToggleShare
+    Kick(u64)
+    Net(bloodvnc.ui.Net)
+}
+
+pub struct State {
+    pub light: bool = false
+    pub screen: bloodvnc.ui.Screen = bloodvnc.ui.Screen.Home
+    pub trouble: bloodvnc.ui.Trouble = bloodvnc.ui.Trouble.None
+    pub address: str = ""
+    pub code: str = ""
+    /// The other machine's own name, once known; its address until then.
+    pub host: str = ""
+    pub recents: Vec<bloodvnc.ui.Machine> = []
+    pub session: bloodvnc.ui.Session = bloodvnc.ui.Session.Ready
+    pub monitors: Vec<bloodvnc.ui.Monitor> = []
+    pub workspaces: Vec<bloodvnc.ui.Workspace> = []
+    pub sharing: bool = false
+    /// True between flipping the switch and hearing back.
+    pub share_busy: bool = false
+    pub share_addresses: Vec<str> = []
+    pub share_code: str = ""
+    pub peers: Vec<bloodvnc.ui.Peer> = []
+    pub out: Vec<bloodvnc.ui.Request> = []
+}
+
+pub const CODE_DIGITS: u64 = 8
+
+/// Digits only, at most `CODE_DIGITS`, so a pasted "1234 5678" works.
+pub fn clean_code(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' && out.len() < CODE_DIGITS { out.push(text[i..i + 1]) }
+    }
+    out
+}
+
+/// "12345678" as "1234 5678".
+pub fn spaced_code(code: str) -> str {
+    if code.len() <= 4 { return code.clone() }
+    "${code[0..4]} ${code[4..code.len()]}"
+}
+
+priv fn start(mut s: bloodvnc.ui.State, address: str) {
+    let a = address.trim()
+    if a.len() == 0 { return }
+    s.address = a.clone()
+    s.host = a.clone()
+    s.code = ""
+    s.trouble = .None
+    s.screen = .Connecting
+    s.out.push(.Connect { address: move a })
+}
+
+pub fn update(mut s: bloodvnc.ui.State, move msg: bloodvnc.ui.Msg) {
+    match move msg {
+        .Address(text) => { s.address = move text; s.trouble = .None }
+        .Code(text) => {
+            s.code = clean_code(text)
+            s.trouble = .None
+        }
+        .Submit => {
+            if s.screen is .Home {
+                let a = s.address.clone()
+                start(mut s, a)
+            } else if s.screen is .Pair && s.code.len() == CODE_DIGITS {
+                s.trouble = .None
+                s.screen = .Connecting
+                s.out.push(.Pair { code: s.code.clone() })
+            }
+        }
+        .Pick(i) => {
+            if i < s.recents.len() {
+                let a = s.recents[i].address.clone()
+                start(mut s, a)
+            }
+        }
+        .Back => {
+            if !(s.screen is .Home) { s.out.push(.Cancel) }
+            s.screen = .Home
+            s.trouble = .None
+            s.code = ""
+        }
+        .Open(target) => if s.screen is .Pick { s.out.push(.Open { target }) }
+        .Disconnect => { s.screen = .Home; s.trouble = .None; s.out.push(.Disconnect) }
+        .ToggleShare => {
+            if !s.share_busy {
+                s.share_busy = true
+                if s.trouble is .ShareFailed { s.trouble = .None }
+                s.out.push(.Share { on: !s.sharing })
+            }
+        }
+        .Kick(id) => s.out.push(.Kick { id })
+        .Net(news) => hear(mut s, move news)
+    }
+}
+
+priv fn hear(mut s: bloodvnc.ui.State, move news: bloodvnc.ui.Net) {
+    match move news {
+        .NeedCode { name } => if s.screen is .Connecting {
+            s.host = move name
+            s.code = ""
+            s.screen = .Pair
+        }
+        .Connected { name } => if s.screen is .Connecting {
+            s.host = move name
+            s.trouble = .None
+            s.screen = .Pick
+        }
+        .Sessions { state, monitors, workspaces } => {
+            s.session = state
+            s.monitors = move monitors
+            s.workspaces = move workspaces
+        }
+        .Failed { why } => {
+            if why is .ShareFailed { s.share_busy = false; s.trouble = why; return }
+            // A reply that lands after the user pressed Back is old news.
+            if s.screen is .Home { return }
+            s.trouble = why
+            s.code = ""
+            s.screen = if why is .WrongCode | .CodeExpired { .Pair } else { .Home }
+        }
+        .Recents { machines } => s.recents = move machines
+        .Sharing { on, addresses, code } => {
+            s.share_busy = false
+            s.sharing = on
+            s.share_addresses = move addresses
+            s.share_code = move code
+        }
+        .Peers { peers } => s.peers = move peers
+    }
+}

@@ -1,0 +1,14 @@
+/// Draws the app window from made-up data for screenshots. Nothing depends on this package, so it
+/// can't end up in the app.
+Package {
+    name: "bloodvnc.preview"
+    src: "."
+    entry: "bloodvnc.preview.main"
+    caps: [.Env]
+    deps: [
+        Dep { name: "bloodvnc.ui", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+}

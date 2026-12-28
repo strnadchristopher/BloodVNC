@@ -1,0 +1,44 @@
+/// `preview --headless-render out.png --frames 20`, with PREVIEW naming a screen and LIGHT=1.
+namespace bloodvnc.preview
+
+priv fn sample(name: str) -> bloodvnc.ui.State {
+    let s = bloodvnc.ui.State {}
+    s.recents.push(bloodvnc.ui.Machine { name: "studio", address: "studio.example" })
+    s.recents.push(bloodvnc.ui.Machine { name: "laptop", address: "192.0.2.14" })
+    s.recents.push(bloodvnc.ui.Machine { name: "192.0.2.40", address: "192.0.2.40" })
+    s.host = "studio"
+    if name == "error" { s.address = "studio"; s.trouble = .Unreachable }
+    if name == "dropped" { s.address = "studio"; s.trouble = .Dropped }
+    if name == "connecting" { s.screen = .Connecting }
+    if name == "pair" { s.screen = .Pair; s.code = "48205" }
+    if name == "wrong" { s.screen = .Pair; s.trouble = .WrongCode }
+    if name == "locked" { s.screen = .Pick; s.session = .Locked }
+    if name == "share" || name == "peer" {
+        s.sharing = true
+        s.share_addresses.push("desk.example")
+        s.share_addresses.push("192.0.2.7")
+        if name == "share" { s.share_code = "48205173" } else { s.peers.push(bloodvnc.ui.Peer { id: 1, name: "laptop" }) }
+    }
+    if name == "pick" {
+        s.screen = .Pick
+        s.monitors.push(bloodvnc.ui.Monitor { id: 0, name: "DP-1", x: 1440.0, y: 560.0, width: 3440.0, height: 1440.0 })
+        s.monitors.push(bloodvnc.ui.Monitor { id: 1, name: "DP-2", x: 0.0, y: 0.0, width: 1440.0, height: 2560.0 })
+        s.monitors.push(bloodvnc.ui.Monitor { id: 2, name: "HDMI-A-1", x: 4880.0, y: 900.0, width: 1920.0, height: 1080.0 })
+        s.workspaces.push(bloodvnc.ui.Workspace { id: 1, name: "1", monitor: 0, visible: true })
+        s.workspaces.push(bloodvnc.ui.Workspace { id: 2, name: "2", monitor: 1, visible: true })
+        s.workspaces.push(bloodvnc.ui.Workspace { id: 3, name: "3", monitor: 2, visible: true })
+        s.workspaces.push(bloodvnc.ui.Workspace { id: 5, name: "5", monitor: 0, visible: false, title: "Editor" })
+        s.workspaces.push(bloodvnc.ui.Workspace { id: 7, name: "7", monitor: 1, visible: false, title: "Music" })
+    }
+    s
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    let s = sample(std.sys.Env.var("PREVIEW") ?? "home")
+    s.light = (std.sys.Env.var("LIGHT") ?? "") == "1"
+    provide { ui.WindowHost } {
+        ui.app.run("BloodVNC", 420.0, 640.0, move s, bloodvnc.ui.draw) { mut s, move m, mut _c =>
+            bloodvnc.ui.update(mut s, move m)
+        }
+    }
+}

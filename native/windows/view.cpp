@@ -42,7 +42,7 @@ struct View {
   HWND hwnd = nullptr;
   uint32_t flags = 0, codec = 0;
   WINDOWPLACEMENT placed = {sizeof(WINDOWPLACEMENT)};
-  HICON icon = nullptr;
+  HICON icon = nullptr, small_icon = nullptr;
 
   // Events for poll.
   SRWLOCK qlock = SRWLOCK_INIT;
@@ -817,6 +817,7 @@ void destroy(View *v) {
   if (v->hwnd) DestroyWindow(v->hwnd);
   if (v->cursor) DestroyCursor(v->cursor);
   if (v->icon) DestroyIcon(v->icon);
+  if (v->small_icon) DestroyIcon(v->small_icon);
   if (v->wake) CloseHandle(v->wake);
   free(v->over_px);
   free(v->remote_px);
@@ -849,7 +850,6 @@ extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title,
   View *v = new View;
   v->flags = cfg->flags; v->codec = cfg->codec;
   v->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  v->icon = bvw_app_icon(32);
   static ATOM cls;
   if (!cls) {
     WNDCLASSEXW wc = {sizeof wc};
@@ -878,8 +878,10 @@ extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title,
   SetWindowPos(v->hwnd, nullptr, mi.rcWork.left + (aw - (int)w - fw) / 2, mi.rcWork.top + (ah - (int)h - fh) / 2, (int)w + fw, (int)h + fh, SWP_NOZORDER | SWP_NOACTIVATE);
   BOOL dark = TRUE;
   DwmSetWindowAttribute(v->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+  v->icon = bvw_icon(BVW_ICON_APP, GetSystemMetricsForDpi(SM_CXICON, dpi));
+  v->small_icon = bvw_icon(BVW_ICON_APP, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
   SendMessageW(v->hwnd, WM_SETICON, ICON_BIG, (LPARAM)v->icon);
-  SendMessageW(v->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)v->icon);
+  SendMessageW(v->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)v->small_icon);
   RECT c;
   GetClientRect(v->hwnd, &c);
   HRESULT hr;

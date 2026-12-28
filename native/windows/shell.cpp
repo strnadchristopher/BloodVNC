@@ -18,6 +18,8 @@ struct Tray {
   int32_t chosen;
   struct { int32_t id; wchar_t text[128]; bool disabled, checked; } items[kItems];
   int count;
+  bool connected;
+  int icon; // the one showing
 } g_tray;
 
 // ---- Just enough JSON for bv_shell_tray_set ---------------------------------------------------
@@ -101,6 +103,18 @@ void show_menu() {
   if (id > 0) g_tray.chosen = id;
 }
 
+void tray_icon() { // the taskbar's colour, not the apps', decides which one can be seen
+  DWORD light = 0, n = sizeof light;
+  RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &n);
+  int size = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()), id = BVW_ICON_TRAY + (light ? 1 : 0) + (g_tray.connected ? 2 : 0);
+  if (id == g_tray.icon) return;
+  HICON old = g_tray.nid.hIcon;
+  g_tray.nid.hIcon = bvw_icon(id, size);
+  if (g_tray.icon) Shell_NotifyIconW(NIM_MODIFY, &g_tray.nid);
+  g_tray.icon = id;
+  if (old) DestroyIcon(old);
+}
+
 void tray_add() {
   Shell_NotifyIconW(NIM_ADD, &g_tray.nid);
   g_tray.nid.uVersion = NOTIFYICON_VERSION_4;
@@ -115,6 +129,7 @@ LRESULT CALLBACK tray_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   }
   if (m == g_tray.taskbar_created && m) { tray_add(); return 0; } // Explorer restarted
+  if (m == WM_SETTINGCHANGE) tray_icon(); // light or dark
   return DefWindowProcW(h, m, wp, lp);
 }
 
@@ -183,7 +198,7 @@ extern "C" int32_t bv_shell_tray_open(const uint8_t *title, size_t len) {
   n = {};
   n.cbSize = sizeof n; n.hWnd = g_tray.hwnd; n.uID = 1; n.uCallbackMessage = WM_BV_TRAY;
   n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-  n.hIcon = bvw_app_icon(GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()));
+  tray_icon();
   bvw_wide(title, len < 127 ? len : 127, n.szTip, 128);
   tray_add();
   return 0;
@@ -194,11 +209,17 @@ extern "C" int32_t bv_shell_tray_set(const uint8_t *json, size_t len) {
   Json j = {json, json + len};
   static decltype(g_tray.items) items;
   int count = 0;
-  wchar_t key[32];
+  bool connected = false;
+  wchar_t key[32], status[32];
   if (!j.eat('{')) return bvw_fail(BV_E_INVALID, "bad tray JSON");
   if (!j.eat('}')) {
     do {
       if (!j.str(key, 32) || !j.eat(':')) return bvw_fail(BV_E_INVALID, "bad tray JSON");
+      if (!wcscmp(key, L"status")) {
+        if (!j.str(status, 32)) return bvw_fail(BV_E_INVALID, "bad tray JSON");
+        connected = !wcscmp(status, L"connected");
+        continue;
+      }
       if (wcscmp(key, L"items") || !j.eat('[')) { if (!j.skip()) return bvw_fail(BV_E_INVALID, "bad tray JSON"); continue; }
       if (j.eat(']')) continue;
       do {
@@ -226,6 +247,8 @@ extern "C" int32_t bv_shell_tray_set(const uint8_t *json, size_t len) {
   }
   memcpy(g_tray.items, items, sizeof items);
   g_tray.count = count;
+  g_tray.connected = connected;
+  tray_icon();
   return 0;
 }
 

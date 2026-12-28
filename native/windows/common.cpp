@@ -31,37 +31,9 @@ void bvw_wide(const uint8_t *s, size_t len, wchar_t *out, int cap) {
   out[n > 0 ? n : 0] = 0;
 }
 
-// A plain drop, drawn here so the tray and windows have an icon without a resource file.
-HICON bvw_app_icon(int size) {
-  BITMAPV5HEADER h = {};
-  h.bV5Size = sizeof h; h.bV5Width = size; h.bV5Height = -size; h.bV5Planes = 1; h.bV5BitCount = 32;
-  h.bV5Compression = BI_BITFIELDS;
-  h.bV5RedMask = 0xff0000; h.bV5GreenMask = 0xff00; h.bV5BlueMask = 0xff; h.bV5AlphaMask = 0xff000000;
-  uint32_t *px = nullptr;
-  HDC dc = GetDC(nullptr);
-  HBITMAP color = CreateDIBSection(dc, (BITMAPINFO *)&h, DIB_RGB_COLORS, (void **)&px, nullptr, 0);
-  ReleaseDC(nullptr, dc);
-  HBITMAP mask = CreateBitmap(size, size, 1, 1, nullptr);
-  if (!color || !mask) { if (color) DeleteObject(color); if (mask) DeleteObject(mask); return nullptr; }
-  for (int y = 0; y < size; y++)
-    for (int x = 0; x < size; x++) {
-      int hit = 0;
-      for (int s = 0; s < 16; s++) {
-        float u = (x + (s % 4 + .5f) / 4) / size * 2 - 1, v = (y + (s / 4 + .5f) / 4) / size * 2 - 1;
-        // Circle of radius .58 centred at (0,.3), with straight sides tangent to it from (0,-.92).
-        float cy = v - .3f, r2 = .58f * .58f;
-        bool in = u * u + cy * cy <= r2;
-        float d = 1.22f, ty = .3f - r2 / d, tw = .58f * .8797f; // tangent height and half width
-        if (!in && v >= -.92f && v <= ty) { float w = (v + .92f) / (ty + .92f) * tw; in = u <= w && u >= -w; }
-        hit += in;
-      }
-      uint32_t a = (uint32_t)hit * 255 / 16;
-      px[y * size + x] = a << 24 | (0xE5 * a / 255) << 16 | (0x3B * a / 255) << 8 | (0x44 * a / 255);
-    }
-  ICONINFO ii = {TRUE, 0, 0, mask, color};
-  HICON icon = CreateIconIndirect(&ii);
-  DeleteObject(color); DeleteObject(mask);
-  return icon;
+HICON bvw_icon(int id, int size) {
+  HICON icon = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id), IMAGE_ICON, size, size, 0);
+  return icon ? icon : CopyIcon(LoadIconW(nullptr, IDI_APPLICATION)); // the test programs carry no icons
 }
 
 // Index: set 1 scan code. Value: HID usage.

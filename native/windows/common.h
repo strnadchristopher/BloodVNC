@@ -37,7 +37,9 @@ int32_t bvw_fail(int32_t code, const char *what, HRESULT hr = S_OK);
 uint64_t bvw_now_ns();
 // UTF-8 to a NUL-terminated UTF-16 buffer; always terminates.
 void bvw_wide(const uint8_t *s, size_t len, wchar_t *out, int cap);
-HICON bvw_app_icon(int size);
+// Icons that tools/build-windows.sh puts into the programs. Tray: + 1 on a light taskbar, + 2 while connected.
+enum { BVW_ICON_APP = 1, BVW_ICON_TRAY = 10 };
+HICON bvw_icon(int id, int size); // the caller destroys it
 bool bvw_is_system(); // running as LocalSystem, so under the service
 void bvw_service_before_main(); // runs and exits when started as `--bv-service ...`
 // USB HID usage (page 7) for a set 1 scan code, 0 if unknown.

@@ -14,12 +14,13 @@ flags=(-std=gnu11 -O2 -g -fPIC -fvisibility=hidden -Wall -Wextra -Werror=implici
 grep -qs bv_hypr_host_open native/linux-hyprland/*.c native/linux-hyprland/src/*.c && flags+=(-DBV_HAVE_HYPR)
 grep -qs bv_portal_host_open native/linux/portal/*.c && flags+=(-DBV_HAVE_PORTAL)
 
-# Wayland protocol code. Ours first, so older distributions can build it too; wayland.xml as well, because its
-# interface tables are data, which run-time stubs can't forward.
-sys=$(pkg-config --variable=pkgdatadir wayland-protocols)
-for x in "$(pkg-config --variable=pkgdatadir wayland-scanner)/wayland.xml" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml \
-  "$sys/stable/xdg-shell/xdg-shell.xml" "$sys/unstable/xdg-output/xdg-output-unstable-v1.xml"; do
-  [ -e "$x" ] || continue; b=$(basename "$x" .xml)
+# Wayland protocol code, never the build machine's: older distributions lack some. wayland.xml as well, because its
+# interface tables are data, which run-time stubs can't forward. SDL has tables of the same names, and only one of each
+# is linked, so these come from SDL's own copy. An older one ends the viewer on newer desktops ("has no event").
+sdl=$deps/src/sdl/wayland-protocols
+for x in "$sdl/wayland.xml" native/linux/protocols/*.xml native/linux-hyprland/protocols/*.xml \
+  "$sdl/xdg-shell.xml" "$sdl/xdg-output-unstable-v1.xml"; do
+  [ -e "$x" ] || { echo "missing $x" >&2; exit 1; }; b=$(basename "$x" .xml)
   [ -e "$obj/$b-client.h" ] && continue
   [ "$(basename "$x")" = wayland.xml ] || wayland-scanner client-header "$x" "$obj/$b-client.h"; wayland-scanner private-code "$x" "$obj/$b-proto.c"
 done

@@ -1,5 +1,5 @@
 // Captures this desktop through bv_host_* and prints timings. Test machines only: it can move the pointer.
-//   hosttest SECONDS [OUT.h264] [input|rel|hold]
+//   hosttest SECONDS [OUT.h264] [input|rel|hold] [MONITOR [X]]
 #include "../common.h"
 #include <stdlib.h>
 
@@ -81,12 +81,16 @@ int main(int c, char **v) {
   if (r < 0) err("presence", r);
   bv_stream_config cfg = {};
   cfg.codecs = BV_CODEC_H264;
+  if (c > 4) { cfg.target_kind = BV_TARGET_MONITOR; cfg.target_id = atoi(v[4]); } // the session list has the ids
   uint64_t s = 0;
   r = bv_host_stream_start(&cfg, &s);
   if (r < 0) { err("start", r); return 1; }
 
   if (c > 3 && !strcmp(v[3], "input")) { // every corner and the middle must land on the exact pixel
-    int W = GetSystemMetrics(SM_CXSCREEN), H = GetSystemMetrics(SM_CYSCREEN), bad = 0;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    MONITORINFO m = {}; m.cbSize = sizeof m; POINT o = {0, 0}, far_off = {c > 5 ? atoi(v[5]) : 0, 100}; // a point on the streamed monitor
+    GetMonitorInfoW(MonitorFromPoint(c > 5 ? far_off : o, MONITOR_DEFAULTTONEAREST), &m);
+    int X = m.rcMonitor.left, Y = m.rcMonitor.top, W = m.rcMonitor.right - X, H = m.rcMonitor.bottom - Y, bad = 0;
     int pts[5][2] = {{0, 0}, {W - 1, 0}, {0, H - 1}, {W - 1, H - 1}, {W / 2, H / 2}};
     for (auto &p : pts) {
       bv_input e = {BV_IN_MOVE, 0, (int32_t)((int64_t)p[0] * 65535 / (W - 1)), (int32_t)((int64_t)p[1] * 65535 / (H - 1)), 0, 0};
@@ -95,6 +99,7 @@ int main(int c, char **v) {
       Sleep(50);
       POINT q = {-1, -1};
       GetCursorPos(&q);
+      q.x -= X; q.y -= Y;
       bool ok = abs(q.x - p[0]) <= 1 && abs(q.y - p[1]) <= 1;
       bad += !ok;
       printf("move want %d,%d got %ld,%ld %s\n", p[0], p[1], q.x, q.y, ok ? "ok" : "BAD");

@@ -77,6 +77,9 @@ pub fn put_config(mut b: std.bytes.Bytes, c: StreamConfig) {
     b.push_u32_le(c.scale_milli)
 }
 
+/// Encoders count in bits, some of them with 32. More than this is no use to them.
+const KBPS_MAX: u32 = 500_000
+
 /// Refuses sizes and rates no client needs, so a peer can't ask for a huge allocation.
 pub fn get_config(data: [u8]) -> Option<StreamConfig> {
     if data.len() != 40 { return .None }
@@ -87,6 +90,7 @@ pub fn get_config(data: [u8]) -> Option<StreamConfig> {
         bitrate_kbps: r.u32_le() ?? 0, codecs: r.u32_le() ?? 0, scale_milli: r.u32_le() ?? 0,
     }
     if c.target_kind > 3 || c.width > 16384 || c.height > 16384 || c.max_fps > 1000 || c.scale_milli > 8000 { return .None }
+    c.bitrate_kbps = std.num.min(c.bitrate_kbps, KBPS_MAX)
     .Some(c)
 }
 
@@ -98,13 +102,22 @@ pub fn put_input(mut b: std.bytes.Bytes, i: Input) {
     b.push_u32_le(i.value.to_u32())
 }
 
+priv fn within(n: i32, most: i32) -> i32 { std.num.max(std.num.min(n, most), -most) }
+
+/// Hosts add movement up, so one event may not be near the limits of its number: 100 notches of the wheel,
+/// or 16384 mouse counts. Positions go from 0 to 65535.
+priv fn sane(i: Input) -> Input {
+    let most: i32 = match i.kind { 3 => 12_000, 7 => 1 << 30, _ => 65_535 }
+    Input { kind: i.kind, code: i.code, x: within(i.x, most), y: within(i.y, most), value: i.value, flags: i.flags }
+}
+
 pub fn get_inputs(data: [u8]) -> Vec<Input> {
     let out: Vec<Input> = []
     if data.len() % 20 != 0 || data.len() > 20 * 1024 { return out }
     let r = std.bytes.Reader.new(data)
     while r.remaining() >= 20 {
         let i = Input { kind: r.u32_le() ?? 0, code: r.u32_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, value: r.i32_le() ?? 0, flags: 0 }
-        if i.kind >= 1 && i.kind <= 7 { out.push(i) }
+        if i.kind >= 1 && i.kind <= 7 { out.push(sane(i)) }
     }
     out
 }
@@ -121,7 +134,7 @@ pub fn get_inputs_flags(data: [u8]) -> Vec<Input> {
     let r = std.bytes.Reader.new(data)
     while r.remaining() >= 24 {
         let i = Input { kind: r.u32_le() ?? 0, code: r.u32_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, value: r.i32_le() ?? 0, flags: (r.u32_le() ?? 0) & 1 }
-        if i.kind >= 1 && i.kind <= 7 { out.push(i) }
+        if i.kind >= 1 && i.kind <= 7 { out.push(sane(i)) }
     }
     out
 }
@@ -169,6 +182,11 @@ pub fn get_cursor(data: [u8]) -> Option<Cursor> {
     if c.width > 512 || c.height > 512 { return .None }
     let image = data.len() - CURSOR_HEADER
     if image != 0 && image != c.width.to_u64() * c.height.to_u64() * 4 { return .None }
+    // Windows calculate with these. A pointer may stand a little outside the picture, but not far.
+    c.x = within(c.x, 1 << 20)
+    c.y = within(c.y, 1 << 20)
+    c.hot_x = std.num.min(c.hot_x, 512)
+    c.hot_y = std.num.min(c.hot_y, 512)
     .Some(c)
 }
 

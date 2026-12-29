@@ -102,3 +102,22 @@ test "a far network, a slow decoder or a quick network keeps full quality" {
         assert limit == 0
     }
 }
+
+test "a viewer's impossible timings can't stop the host" {
+    let most = std.u64.MAX
+    for (trip, spent) in [(most, 0u64), (0, most), (1, most), (most, most), (most - 5 * MS, 5 * MS)] {
+        let p = pace()
+        for id in 1u64..200 {
+            let t = id * 100 * MS
+            pace_trip(mut p, trip)
+            pace_sent(mut p, id, 100_000, t)
+            pace_shown(mut p, id, true, spent, t + 90 * MS)
+            let _ = pace_rate(mut p, 0, t + 90 * MS)
+            assert pace_ready(p, true, t + 90 * MS)
+        }
+        // A new stream keeps the trip, so it must be safe there too.
+        let q = pace_again(p)
+        pace_sent(mut q, 1, 100_000, 30_000 * MS)
+        pace_shown(mut q, 1, true, spent, 30_100 * MS)
+    }
+}

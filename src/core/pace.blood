@@ -34,6 +34,8 @@ const HOLD_MAX_NS: u64 = 48_000_000_000
 const TELLING: u64 = 20_000
 const KBPS_MIN: u64 = 1_500
 const KBPS_FREE: u64 = 150_000
+/// The viewer sends its own timings. Longer ones say nothing useful, and near the 64-bit limit adding them would overflow.
+const TIMING_MAX_NS: u64 = 10_000_000_000
 
 pub fn pace() -> Pace {
     Pace { waiting: [], done: 0, best: 0, best_at: 0, each: 0, prompt: false, forced: false, drain: false, moved: 0,
@@ -59,7 +61,7 @@ pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, spent: u64, now: u64) {
     let gone = before - p.waiting.len()
     if gone == 0 { return }
     p.done += gone
-    if mine is .Some(f) { weigh(mut p, f, spent, now) }
+    if mine is .Some(f) { weigh(mut p, f, std.num.min(spent, TIMING_MAX_NS), now) }
     p.moved = now
     if mine is .Some(f) {
         let took = std.num.max(since(now, f.at), 1)
@@ -72,7 +74,7 @@ pub fn pace_shown(mut p: Pace, id: u64, prompt: bool, spent: u64, now: u64) {
 }
 
 /// The viewer's quickest round trip. Without it a far network looks like a slow one, so sizes stay as they are.
-pub fn pace_trip(mut p: Pace, trip: u64) { p.trip = trip }
+pub fn pace_trip(mut p: Pace, trip: u64) { p.trip = std.num.min(trip, TIMING_MAX_NS) }
 
 /// Starts over for a new stream on the same network.
 pub fn pace_again(p: Pace) -> Pace { let n = pace(); n.trip = p.trip; n }

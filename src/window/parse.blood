@@ -70,6 +70,9 @@ pub fn device(line: str) -> Option<bloodvnc.ui.Device> {
     } catch { _ => .None }
 }
 
+/// A length in pixels from the other computer. No desk is wider than this, and anything that isn't a number counts as `least`.
+priv fn pixels(n: f64, least: f64) -> f32 { (if n > least { if n < 1_000_000.0 { n } else { 1_000_000.0 } } else { least }).to_f32() }
+
 /// Reads `bv_host_sessions` JSON.
 pub fn sessions(text: [u8]) -> bloodvnc.ui.Net fails { std.json.Bad } {
     let c = std.json.Cursor.new(text)
@@ -86,8 +89,8 @@ pub fn sessions(text: [u8]) -> bloodvnc.ui.Net fails { std.json.Bad } {
         while at.next_elem()? is .Some(m) {
             monitors.push(bloodvnc.ui.Monitor {
                 id: m.i64_or("id", 0)?, name: m.str_or("name", "")?
-                x: m.f64_or("x", 0.0)?.to_f32(), y: m.f64_or("y", 0.0)?.to_f32()
-                width: m.f64_or("width", 0.0)?.to_f32(), height: m.f64_or("height", 0.0)?.to_f32()
+                x: pixels(m.f64_or("x", 0.0)?, -1_000_000.0), y: pixels(m.f64_or("y", 0.0)?, -1_000_000.0)
+                width: pixels(m.f64_or("width", 0.0)?, 0.0), height: pixels(m.f64_or("height", 0.0)?, 0.0)
             })
         }
     }

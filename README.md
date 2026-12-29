@@ -46,7 +46,8 @@ Good to know:
 Get the files from [Releases](https://github.com/strnadchristopher/BloodVNC/releases).
 
 - **Windows:** unzip, keep the files together and open `bloodvnc-window.exe`. See the Windows warning below.
-- **Linux:** install the `.deb` or Arch package, or unpack the `.tar.gz` and run `./install.sh`, which needs no sudo. You need a 64-bit Intel or AMD processor and glibc 2.35 or newer: Ubuntu 22.04, Mint 21, Debian 12, or anything later. Ubuntu 20.04, Debian 11, and RHEL, Alma and Rocky 9 are too old.
+- **Linux:** install the `.deb` or Arch package, or unpack the `.tar.gz` and run `./install.sh`, which needs no sudo. You need a 64-bit Intel or AMD processor and glibc 2.35 or newer: Ubuntu 22.04, Mint 21, Debian 12, or anything later. For a Raspberry Pi or another 64-bit ARM computer, see below. Ubuntu 20.04, Debian 11, and RHEL, Alma and Rocky 9 are too old.
+- **Raspberry Pi and other 64-bit ARM Linux:** install the file ending in `_arm64.deb`, or unpack the one ending in `-linux-aarch64.tar.gz`. It needs the 64-bit Raspberry Pi OS, version 12 or newer; the 32-bit one won't run it. Tested on Raspberry Pi OS 13 in a virtual machine, **not yet on a real Raspberry Pi**. BloodVNC doesn't use the Pi's video hardware, so the processor does the video work, and we don't know yet how fast that is.
 
 **The Windows warning.** The programs aren't signed, so SmartScreen says "Windows protected your PC" and "Unknown publisher". That means Windows can't tell who made the file. Only continue if you downloaded it from this repository and its checksum matches `SHA256SUMS` on the release page. In PowerShell, `Get-FileHash FILE.zip` prints the checksum. Then choose **More info**, **Run anyway**. On a work computer, ask IT first.
 

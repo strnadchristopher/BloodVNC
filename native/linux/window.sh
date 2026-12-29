@@ -5,9 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ -f /usr/local/include/webgpu/wgpu.h ] || { echo "wgpu-native v29 isn't in /usr/local; see native/linux/pkg/Dockerfile" >&2; exit 1; }
-cc=$(mktemp); trap 'rm -f "$cc"' EXIT; mkdir -p build/bin
+cc=$(mktemp); trap 'rm -f "$cc" "$cc.o"' EXIT; mkdir -p build/bin
+${CC:-clang} -O2 -Wall -Wextra -Werror -c native/linux/wgpu_limits.c -o "$cc.o"
 cat > "$cc" <<CC
 #!/bin/sh
+case " \$* " in *" -c "*|*" -E "*|*" --version "*|*" -v "*) ;; *) set -- "\$@" "$cc.o" -Wl,--wrap=wgpuAdapterRequestDevice ;; esac
 exec ${CC:-clang} -DUI_LINUX_HAS_WGPU=1 $(pkg-config --cflags freetype2 harfbuzz fontconfig dbus-1 | tr '\n' ' ') -L/usr/local/lib "\$@"
 CC
 chmod 755 "$cc"

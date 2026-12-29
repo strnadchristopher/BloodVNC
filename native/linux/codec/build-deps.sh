@@ -5,7 +5,7 @@ set -euo pipefail
 prefix=$(realpath -m "${1:?usage: build-deps.sh PREFIX [JOBS]}"); jobs=${2:-$(nproc)}
 FFMPEG=9.1 OPENH264=2.7.0 NVHDR=n13.0.19.1 SDL=3.4.22
 here=$(cd "$(dirname "$0")" && pwd); src=$prefix/src; mkdir -p "$src"; cd "$src"
-fetch() { [ -s "$2" ] || { curl -fsSL "$1" -o "$2.part" && mv "$2.part" "$2"; }; }
+fetch() { [ -s "$2" ] || { curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 --speed-limit 50000 --speed-time 20 "$1" -o "$2.part" && mv "$2.part" "$2"; }; }
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG.tar.xz" ffmpeg.tar.xz
 fetch "https://github.com/cisco/openh264/archive/refs/tags/v$OPENH264.tar.gz" openh264.tar.gz
 fetch "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/$NVHDR.tar.gz" nvhdr.tar.gz

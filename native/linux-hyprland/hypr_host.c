@@ -827,12 +827,17 @@ int32_t bv_hypr_host_presence(const uint8_t *who, size_t len) {
   return 0;
 }
 
-/* For ../linux/xserver.c. Reading its settings again makes Hyprland start an X server it should have and hasn't. */
+/* For ../linux/xserver.c. Reading its settings again makes Hyprland start an X server it should have and hasn't. That also
+ * drops the rule and the globals a borrowed output depends on, so never while a stream exists; new ones wait for `table`. */
 int bv_hypr_x_start(void) {
   char *o = ctl("getoption xwayland:enabled"); if (!o) return -1;
   int off = strstr(o, "int: 0") || strstr(o, "bool: false"), on = strstr(o, "int: 1") || strstr(o, "bool: true"); free(o);
   if (off || !on) return off ? 0 : -1;
-  o = ctl("reload"); int ok = o && !strncmp(o, "ok", 2); free(o); return ok ? 1 : -1;
+  int busy = 0, ok = 0; pthread_mutex_lock(&table);
+  for (size_t i = 0; i < COUNT(slots); i++) busy |= slots[i] != NULL;
+  if (!busy) ok = ctl_ok("reload");
+  pthread_mutex_unlock(&table);
+  return busy ? 2 : ok ? 1 : -1;
 }
 void bv_hypr_notice(const char *text) { free(ctl("notify 0 12000 0 %s", text)); }
 

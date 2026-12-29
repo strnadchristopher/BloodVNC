@@ -88,7 +88,7 @@ static int put_socket(const char *spare, const char *path) {
 
 typedef enum { ST_UNKNOWN, ST_OK, ST_TAKEN, ST_LOST } state;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cv = PTHREAD_COND_INITIALIZER;
-static pthread_t th; static int running, stop, hypr; static atomic_int now_state, watched;
+static pthread_t th; static int running, stop, hypr; static atomic_int now_state, watched, waiting;
 /* What was last found right, so a healthy desktop costs a few stat calls and no connections. */
 static struct { int n, server; struct stat s; } good = { .n = -1 };
 
@@ -119,29 +119,31 @@ static state look(int *wrong) {
   *wrong = 0; return ST_OK;
 }
 
-/* 1 when Hyprland was asked to start its X server, 0 when its settings turn X11 off, -1 when it can't be told. */
+/* 1 when Hyprland was asked to start its X server, 2 when that has to wait until nobody is viewing, 0 when its settings
+ * turn X11 off, -1 when it can't be told. */
 __attribute__((weak)) int bv_hypr_x_start(void) { return -1; }
 __attribute__((weak)) void bv_hypr_notice(const char *text) { }
 static const char *text_of(state s) {
   return s == ST_TAKEN ? "Steam and other X11 apps can't open here: another program is using this desktop's X display. BloodVNC will fix it when that program closes."
+       : s == ST_LOST && waiting ? "Steam and other X11 apps can't open yet: this desktop has no X server. BloodVNC will start one when nobody is viewing."
        : s == ST_LOST ? "Steam and other X11 apps can't open here: this desktop has no working X server. Signing out and back in starts one." : NULL;
 }
 static void *run(void *arg) {
-  int wrong = 0, lost = 0, tried = 0, off = 0, seen = 0; state shown = ST_UNKNOWN;
+  int wrong = 0, lost = 0, tried = 0, off = 0, seen = 0; const char *shown = NULL;
   for (;;) {
     state s = look(&wrong); lost = s == ST_LOST ? lost + 1 : 0;
-    if (s == ST_OK) { tried = off = 0; seen = 1; }
+    if (s == ST_OK) { tried = off = waiting = 0; seen = 1; }
     /* Hyprland can be asked for a server if it never started one. After a crash it can't (0.57), and one that still runs
      * but can't be reached has programs open. Once: it might not be able to. */
-    if (lost == 5 && !tried && hypr) {
-      int comp = compositor(), r = comp && display_of(comp) < 0 && !server_of(comp) ? bv_hypr_x_start() : -1; tried = 1; off = r == 0;
-      if (r > 0) { fprintf(stderr, "This desktop had no X server. Asked Hyprland to start one.\n"); lost = 0; }
+    if (lost >= 5 && !tried && hypr) {
+      int comp = compositor(), r = comp && display_of(comp) < 0 && !server_of(comp) ? bv_hypr_x_start() : -1; tried = r != 2; waiting = r == 2; off = r == 0;
+      if (r == 1) { fprintf(stderr, "This desktop had no X server. Asked Hyprland to start one.\n"); lost = 0; }
     }
     /* It may still be starting, be turned off on purpose, or belong to a helper of a compositor other than Hyprland. */
     if (s == ST_LOST && (lost < 5 || off || (!hypr && !seen))) s = ST_UNKNOWN;
     now_state = s;
-    if (text_of(s) && s != shown) { fprintf(stderr, "%s\n", text_of(s)); if (watched && hypr) bv_hypr_notice(text_of(s)); }
-    if (s != ST_UNKNOWN) shown = s;
+    if (text_of(s) && text_of(s) != shown) { fprintf(stderr, "%s\n", text_of(s)); if (watched && hypr) bv_hypr_notice(text_of(s)); }
+    if (s != ST_UNKNOWN) shown = text_of(s);
     struct timespec t; clock_gettime(CLOCK_REALTIME, &t); t.tv_sec += TICK_MS / 1000;
     pthread_mutex_lock(&mu);
     while (!stop && pthread_cond_timedwait(&cv, &mu, &t) != ETIMEDOUT) { }

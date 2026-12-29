@@ -235,20 +235,121 @@ static size_t split(const uint8_t *d, size_t len, nal *out, size_t max) {
     return count;
 }
 
+// The stream comes from another computer, so it doesn't get to choose how much memory a picture takes. Its header is
+// read here because CoreMedia only reports the visible part, which can be a small corner of a huge picture.
+typedef struct { const uint8_t *p; size_t n, at; bool bad; } bits;
+
+static uint32_t take(bits *b, int n) {
+    uint32_t v = 0;
+    for (; n > 0; n--, b->at++) {
+        if (b->at / 8 >= b->n) { b->bad = true; return 0; }
+        v = v << 1 | (b->p[b->at / 8] >> (7 - b->at % 8) & 1);
+    }
+    return v;
+}
+static uint32_t take_ue(bits *b) {
+    int z = 0;
+    while (!b->bad && !take(b, 1)) if (++z > 31) b->bad = true;
+    return b->bad ? 0 : (uint32_t)((1ull << z) - 1 + take(b, z));
+}
+
+// The size of the whole coded picture, or false if the header makes no sense.
+static bool coded_size(const uint8_t *nal, size_t len, bool hevc, uint64_t *w, uint64_t *h) {
+    uint8_t raw[1024];
+    size_t n = 0;
+    for (size_t i = 0; i < len && n < sizeof raw; i++)  // 00 00 03 stands for 00 00
+        if (!(i >= 2 && nal[i] == 3 && !nal[i - 1] && !nal[i - 2])) raw[n++] = nal[i];
+    bits b = {raw, n, hevc ? 16 : 8, false};
+    if (hevc) {
+        if (n < 2 || (raw[0] & 1) || raw[1] >> 3) return false;  // only the base layer
+        take(&b, 4);
+        uint32_t sub = take(&b, 3), has[8] = {0};
+        b.at += 1 + 96;
+        if (sub > 6) return false;
+        if (sub) for (int i = 0; i < 8; i++) has[i] = take(&b, 2);
+        for (uint32_t i = 0; i < sub; i++) b.at += (has[i] & 2 ? 88 : 0) + (has[i] & 1 ? 8 : 0);
+        take_ue(&b);
+        if (take_ue(&b) == 3) take(&b, 1);
+        *w = take_ue(&b);
+        *h = take_ue(&b);
+        return !b.bad && *w && *h;
+    }
+    uint32_t profile = take(&b, 8);
+    b.at += 16;
+    take_ue(&b);
+    static const uint8_t high[] = {100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135};
+    if (memchr(high, (int)profile, sizeof high)) {
+        uint32_t chroma = take_ue(&b);
+        if (chroma == 3) take(&b, 1);
+        take_ue(&b), take_ue(&b), take(&b, 1);
+        if (take(&b, 1)) for (int i = 0; i < (chroma == 3 ? 12 : 8); i++) {
+            if (!take(&b, 1)) continue;
+            uint32_t last = 8, next = 8;
+            for (int j = 0; j < (i < 6 ? 16 : 64) && next; j++) {
+                uint32_t k = take_ue(&b);
+                next = (last + (k & 1 ? k / 2 + 1 : -(k / 2))) & 255;
+                if (next) last = next;
+            }
+        }
+    }
+    take_ue(&b);
+    uint32_t order = take_ue(&b);
+    if (order == 0) take_ue(&b);
+    else if (order == 1) {
+        take(&b, 1), take_ue(&b), take_ue(&b);
+        uint32_t c = take_ue(&b);
+        if (c > 255) return false;
+        while (c--) take_ue(&b);
+    }
+    take_ue(&b), take(&b, 1);
+    *w = (take_ue(&b) + 1ull) * 16;
+    *h = (take_ue(&b) + 1ull) * 16;
+    if (!take(&b, 1)) *h *= 2;
+    return !b.bad;
+}
+
+// Encoders pad a picture to whole blocks of at most 64 pixels, and nothing more.
+static bool fits(uint64_t real, uint32_t said) { return real >= said && real <= (((uint64_t)said + 63) & ~63ull); }
+
+// One picture on its way through Apple's decoder. It outlives a decoder that never answers.
+@interface BVShot : NSObject { @public CVPixelBufferRef got; OSStatus status; } @end
+@implementation BVShot
+- (void)dealloc { if (got) CVPixelBufferRelease(got); }
+@end
+
+// Damaged video can make Apple's software decoder wait for itself forever. Nothing can stop it then, so it is left
+// behind. Each one costs a thread, so after a few the viewer takes no more video.
+static const int64_t kStuckAfter = 3 * (int64_t)NSEC_PER_SEC;
+static const int kMostStuck = 3;
+static _Atomic int g_stuck;
+
 @implementation BVDecoder {
     VTDecompressionSessionRef _s;
     CMVideoFormatDescriptionRef _fd;
     NSData *_sets[3];
     uint32_t _codec;
+    uint64_t _codedW, _codedH;
     uint64_t _seen[64];  // ids decoded recently, so a missing reference is noticed at once
-    CVPixelBufferRef _got;
-    OSStatus _status;
 }
 
 static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVImageBufferRef img, CMTime pts, CMTime dur) {
-    BVDecoder *d = (__bridge BVDecoder *)ctx;
-    d->_status = st ? st : (img ? noErr : kVTVideoDecoderMalfunctionErr);
-    if (!st && img) d->_got = CVPixelBufferRetain(img);
+    BVShot *s = (__bridge BVShot *)ref;
+    s->status = st ? st : (img ? noErr : kVTVideoDecoderMalfunctionErr);
+    if (!st && img && !s->got) s->got = CVPixelBufferRetain(img);
+}
+
+// Nothing of a refused stream may be left for the next picture to use.
+- (void)forget {
+    _sets[0] = _sets[1] = _sets[2] = nil;
+    memset(_seen, 0, sizeof _seen);
+    [self closeSession];
+}
+
+- (BOOL)size:(uint64_t)w by:(uint64_t)h fits:(const bv_frame *)info {
+    if (fits(w, info->width) && fits(h, info->height) && w <= 65536 && h <= 65536 && w * h <= 7680 * 4352) return YES;
+    [self forget];
+    bvm_fail(BV_E_INVALID, @"the video is %llux%llu, but %ux%u was announced", w, h, info->width, info->height);
+    return NO;
 }
 
 - (BOOL)configure:(uint32_t)codec {
@@ -266,7 +367,7 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
     NSDictionary *spec = @{(id)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES};
     NSDictionary *attrs = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
                             (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
-    VTDecompressionOutputCallbackRecord cb = {decoded, (__bridge void *)self};
+    VTDecompressionOutputCallbackRecord cb = {decoded, NULL};
     e = VTDecompressionSessionCreate(NULL, _fd, (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)attrs, &cb, &_s);
     if (e) { bvm_fail(BV_E_FAIL, @"can't start the video decoder (%d)", (int)e); return NO; }
     VTSessionSetProperty(_s, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
@@ -282,6 +383,10 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
     BOOL hevc = info->codec == BV_CODEC_HEVC, key = (info->flags & BV_FRAME_KEY) != 0, changed = info->codec != _codec;
     if (info->codec != BV_CODEC_HEVC && info->codec != BV_CODEC_H264) {
         *status = bvm_fail(BV_E_UNSUPPORTED, @"codec %u isn't supported here", info->codec);
+        return NULL;
+    }
+    if (g_stuck >= kMostStuck) {
+        *status = bvm_fail(BV_E_FAIL, @"the video decoder stopped answering; restart BloodVNC");
         return NULL;
     }
     if (changed) { _sets[0] = _sets[1] = _sets[2] = nil; _codec = info->codec; }
@@ -305,8 +410,14 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
     if (changed || !_s) {
         BOOL ready = _sets[0] && _sets[1] && (!hevc || _sets[2]);
         if (!ready) { *status = bvm_fail(BV_E_AGAIN, @"waiting for a key frame"); return NULL; }
-        if (![self configure:info->codec]) { *status = BV_E_FAIL; return NULL; }
-    }
+        if (!coded_size(_sets[hevc].bytes, _sets[hevc].length, hevc, &_codedW, &_codedH)) {
+            [self forget];
+            *status = bvm_fail(BV_E_INVALID, @"bad video header");
+            return NULL;
+        }
+        if (![self size:_codedW by:_codedH fits:info]) { *status = BV_E_INVALID; return NULL; }
+        if (![self configure:info->codec]) { [self forget]; *status = BV_E_FAIL; return NULL; }
+    } else if (![self size:_codedW by:_codedH fits:info]) { *status = BV_E_INVALID; return NULL; }
     if (!body) { *status = bvm_fail(BV_E_INVALID, @"empty frame"); return NULL; }
 
     CMBlockBufferRef bb = NULL;
@@ -322,25 +433,48 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
         w += 4 + nals[i].n;
     }
     if (!e) e = CMSampleBufferCreateReady(NULL, bb, _fd, 1, 0, NULL, 1, &body, &sb);
-    _got = NULL;
-    _status = noErr;
-    // No asynchronous flag: the callback has run by the time this returns.
-    if (!e) e = VTDecompressionSessionDecodeFrame(_s, sb, 0, NULL, NULL);
-    if (!e) e = _status;
+    BVShot *shot = [BVShot new];
+    if (!e) {
+        VTDecompressionSessionRef s = (VTDecompressionSessionRef)CFRetain(_s);
+        CFRetain(sb);
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+            // No asynchronous flag: the callback has run by the time this returns.
+            OSStatus r = VTDecompressionSessionDecodeFrame(s, sb, 0, (__bridge void *)shot, NULL);
+            if (r) shot->status = r;
+            CFRelease(sb);
+            CFRelease(s);
+            dispatch_semaphore_signal(done);
+        });
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, kStuckAfter))) {
+            g_stuck++;
+            CFRelease(_s);  // not invalidated: that would wait for it too
+            _s = NULL;
+            CFRelease(sb);
+            CFRelease(bb);
+            [self forget];
+            *status = bvm_fail(BV_E_AGAIN, @"the video decoder stopped answering");
+            return NULL;
+        }
+        e = shot->status;
+    }
     if (sb) CFRelease(sb);
     if (bb) CFRelease(bb);
-    if (e || !_got) {
-        if (_got) CVPixelBufferRelease(_got);
-        _got = NULL;
+    if (e || !shot->got) {
         memset(_seen, 0, sizeof _seen);
         [self closeSession];
         *status = bvm_fail(BV_E_AGAIN, @"decoder error %d", (int)e);
         return NULL;
     }
+    CVPixelBufferRef r = shot->got;
+    shot->got = NULL;
+    if (![self size:CVPixelBufferGetWidth(r) by:CVPixelBufferGetHeight(r) fits:info]) {
+        CVPixelBufferRelease(r);
+        *status = BV_E_INVALID;
+        return NULL;
+    }
     _seen[info->id % 64] = info->id;
     *status = 0;
-    CVPixelBufferRef r = _got;
-    _got = NULL;
     return r;
 }
 

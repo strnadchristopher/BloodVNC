@@ -56,6 +56,9 @@ int main(void) {
   lock_of(1); if (!(p = open("/tmp/t", O_WRONLY | O_CREAT, 0444))) return 2; dprintf(p, "%10d\n", me); close(p);
   CHECK("lock came up meanwhile: swap refused, lock back", !swap_lock("/tmp/t", "/tmp/.X1-lock") && lock_pid() == 1); unlink("/tmp/t"); lock_of(me);
 
+  had = 0; CHECK("had a server: known from its lock", had_server(me)); had = 0; lock_of(1); CHECK("another's lock: not taken for its own", !had_server(me));
+  twice(); CHECK("had a server: remembered once seen", had_server(me)); lock_of(me);
+
   mkdir("/tmp/e", 0700); mkdir("/tmp/b", 0700); close(open("/tmp/b/Xwayland", O_WRONLY | O_CREAT, 0755));
   setenv("PATH", "/tmp/e::/tmp/none", 1); CHECK("Xwayland not installed: known", !installed());
   setenv("PATH", "/tmp/e:/tmp/b", 1); CHECK("Xwayland installed: found", installed());

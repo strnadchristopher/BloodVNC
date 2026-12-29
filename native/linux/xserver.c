@@ -103,6 +103,7 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cv 
 static pthread_t th; static int running, stop, hypr; static atomic_int now_state, watched, waiting;
 /* What was last found right, so a healthy desktop costs a few stat calls and no connections. */
 static struct { int n, server; struct stat s; } good = { .n = -1 };
+static int had; /* the compositor last seen with an X display */
 
 /* One look. *wrong counts looks in a row that found the same thing broken: a server that is just starting makes its
  * sockets one by one, so nothing is changed on the first. */
@@ -116,6 +117,7 @@ static state look(int *wrong) {
   }
   if (!(comp = compositor())) { *wrong = 0; return ST_UNKNOWN; }
   if ((n = display_of(comp)) < 0) { ++*wrong; return ST_LOST; }
+  had = comp;
   snprintf(real, sizeof real, DIR_X "/X%d", n); snprintf(spare, sizeof spare, DIR_X "/X%d_", n); snprintf(lock, sizeof lock, "/tmp/.X%d-lock", n);
   int l = listener(real), have = lstat(real, &st) == 0, whole = l == comp && have && S_ISSOCK(st.st_mode);
   if (l > 0 && l != comp) { *wrong = 0; return ST_TAKEN; }
@@ -131,6 +133,17 @@ static state look(int *wrong) {
   *wrong = 0; return ST_OK;
 }
 
+/* 1 when this compositor had an X server before. Hyprland closes the sockets of one that crashed, leaves the lock, and
+ * won't start another however often it is asked (0.57). */
+static int had_server(int comp) {
+  for (int n = 0; n <= 32 && had != comp; n++) {
+    char p[64], b[12] = ""; snprintf(p, sizeof p, "/tmp/.X%d-lock", n);
+    int fd = open(p, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); if (fd < 0) continue;
+    if (read(fd, b, 11) == 11 && atoi(b) == comp) had = comp;
+    close(fd);
+  }
+  return had == comp;
+}
 /* Hyprland goes without a server when Xwayland isn't installed. Asking it again, or signing out, wouldn't change that. */
 static int installed(void) {
   const char *p = getenv("PATH"); char f[4096]; if (!p) return 1;
@@ -156,7 +169,7 @@ static void *run(void *arg) {
     /* Hyprland can be asked for a server if it never started one. After a crash it can't (0.57), and one that still runs
      * but can't be reached has programs open. Once: it might not be able to. */
     if (lost >= 5 && !tried && hypr) {
-      int comp = compositor(), r = comp && display_of(comp) < 0 && !server_of(comp) ? installed() ? bv_hypr_x_start() : 0 : -1; tried = r != 2; waiting = r == 2; off = r == 0;
+      int comp = compositor(), r = comp && display_of(comp) < 0 && !server_of(comp) && !had_server(comp) ? installed() ? bv_hypr_x_start() : 0 : -1; tried = r != 2; waiting = r == 2; off = r == 0;
       if (r == 1) { fprintf(stderr, "This desktop had no X server. Asked Hyprland to start one.\n"); lost = 0; }
     }
     /* It may still be starting, be turned off on purpose, or belong to a helper of a compositor other than Hyprland. */

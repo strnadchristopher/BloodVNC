@@ -27,6 +27,7 @@ struct Picture {
 
 class Decoder {
  public:
+  // w, h: the size announced for this stream. Video of any other size is refused.
   // hardware: use the GPU's decoder through `device`; otherwise decode on the CPU.
   int32_t open(uint32_t codec, uint32_t w, uint32_t h, ID3D11Device *device, bool hardware);
   // 1 a picture came out, 0 none yet, < 0 failed and must be reopened.
@@ -42,6 +43,7 @@ class Decoder {
   bool hw_ = false;
   bool provides_ = false;
   DWORD out_size_ = 0;
+  uint32_t codec_ = 0, w_ = 0, h_ = 0; // announced
   uint32_t cw_ = 0, ch_ = 0, stride_ = 0;
 };
 // Mask of codecs with a decoder installed.

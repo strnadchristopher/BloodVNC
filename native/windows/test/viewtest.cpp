@@ -1,14 +1,18 @@
-// Plays an Annex B H.264 file (with access unit delimiters) through bv_view_* and prints timings.
-//   viewtest FILE WIDTH HEIGHT [fps] [loops] [hold_ms]
+// Plays an Annex B H.264 or .hevc file (with access unit delimiters) through bv_view_* and prints timings.
+//   viewtest FILE WIDTH HEIGHT [fps] [loops] [hold_ms] [all_keys]
+// WIDTH and HEIGHT are what the frame header claims, so a wrong size here plays a lying host.
+// all_keys marks every picture as a keyframe, which makes the view start again after each refusal.
 #include "../common.h"
 #include <stdlib.h>
+#include <psapi.h>
 
-struct Args { uint64_t view; uint8_t *d; size_t n; uint32_t w, h, fps, loops; volatile LONG done; uint32_t sent, errs; };
+struct Args { uint64_t view; uint8_t *d; size_t n; uint32_t w, h, fps, loops, keys; volatile LONG done; uint32_t sent, errs; };
 static uint64_t dec[20000], pre[20000];
 static int cmp(const void *a, const void *b) { uint64_t x = *(uint64_t *)a, y = *(uint64_t *)b; return x < y ? -1 : x > y; }
 
+static bool hevc;
 static size_t next_au(const uint8_t *d, size_t n, size_t i) { // position of the next delimiter after i
-  for (i += 4; i + 4 < n; i++) if (!d[i] && !d[i + 1] && !d[i + 2] && d[i + 3] == 1 && (d[i + 4] & 31) == 9) return i;
+  for (i += 4; i + 4 < n; i++) if (!d[i] && !d[i + 1] && !d[i + 2] && d[i + 3] == 1 && (hevc ? (d[i + 4] >> 1 & 63) == 35 : (d[i + 4] & 31) == 9)) return i;
   return n;
 }
 
@@ -19,7 +23,7 @@ static DWORD WINAPI feed(void *p) {
     for (size_t i = 0; i < a->n;) {
       size_t e = next_au(a->d, a->n, i);
       bv_frame f = {};
-      f.id = ++id; f.width = a->w; f.height = a->h; f.codec = BV_CODEC_H264; f.flags = i == 0 ? BV_FRAME_KEY : 0;
+      f.id = ++id; f.width = a->w; f.height = a->h; f.codec = hevc ? BV_CODEC_HEVC : BV_CODEC_H264; f.flags = i == 0 || a->keys ? BV_FRAME_KEY : 0;
       uint64_t due = start + id * 1000000000ull / a->fps, now = bvw_now_ns();
       if (due > now) Sleep((DWORD)((due - now) / 1000000));
       int32_t r = bv_view_submit(a->view, &f, a->d + i, e - i);
@@ -50,9 +54,11 @@ int main(int c, char **v) {
   FILE *f = fopen(v[1], "rb");
   if (!f) { printf("no file\n"); return 1; }
   static Args a = {};
+  hevc = strstr(v[1], ".hevc");
   a.d = (uint8_t *)malloc(64 << 20);
   a.n = fread(a.d, 1, 64 << 20, f);
   a.w = atoi(v[2]); a.h = atoi(v[3]); a.fps = c > 4 ? atoi(v[4]) : 60; a.loops = c > 5 ? atoi(v[5]) : 1;
+  a.keys = c > 7 ? atoi(v[7]) : 0;
   uint32_t hold = c > 6 ? atoi(v[6]) : 0;
   printf("codecs %d\n", bv_view_codecs());
   bv_view_config cfg = {};
@@ -81,6 +87,9 @@ int main(int c, char **v) {
   FILETIME x, y, k, us;
   GetProcessTimes(GetCurrentProcess(), &x, &y, &k, &us);
   printf("cpu ms kernel %.0f user %.0f\n", (k.dwLowDateTime + k.dwHighDateTime * 4294967296.0) / 1e4, (us.dwLowDateTime + us.dwHighDateTime * 4294967296.0) / 1e4);
+  PROCESS_MEMORY_COUNTERS mem = {sizeof mem};
+  K32GetProcessMemoryInfo(GetCurrentProcess(), &mem, sizeof mem);
+  printf("peak memory MB %.0f\n", mem.PeakPagefileUsage / 1048576.0);
   printf("close %d\n", bv_view_close(a.view));
   return 0;
 }

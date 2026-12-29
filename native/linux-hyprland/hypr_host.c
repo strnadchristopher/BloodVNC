@@ -174,7 +174,7 @@ typedef struct {
   int64_t monitor_id;
   /* video */
   pthread_mutex_t mu; conn c; capture cap; int ev; char evbuf[4096]; size_t evn; int stale;
-  struct gbm_device *gbm; int drm; struct gbm_bo *bo; struct wl_buffer *buf; bvc_dmabuf dma; uint8_t *shm; size_t shm_len; int linear, use_shm;
+  struct gbm_device *gbm; int drm; struct { struct gbm_bo *bo; struct wl_buffer *buf; bvc_dmabuf dma; } b[2]; int cur; uint8_t *shm; /* b[cur] is the one to capture into; shm uses only b[0] */ size_t shm_len; int linear, use_shm;
   uint32_t w, h, ew, eh; bvc_encoder *enc; int codec, resized, encoded;
   bvc_packet pend; int has_pend; bv_frame info; uint64_t frame_id, last_ns; int backoff;
   atomic_int want_key, want_kbps, max_fps; int kbps;
@@ -381,11 +381,26 @@ static struct wl_buffer *shm_buffer(conn *c, uint32_t w, uint32_t h, uint32_t fm
 }
 static void buffers_free(stream *s) {
   cap_disarm(&s->cap);
-  if (s->buf) wl_buffer_destroy(s->buf);
   if (s->shm) munmap(s->shm, s->shm_len);
-  for (int i = 0; i < s->dma.planes; i++) close(s->dma.fd[i]);
-  if (s->bo) gbm_bo_destroy(s->bo);
-  s->buf = NULL; s->shm = NULL; s->bo = NULL; s->dma.planes = 0;
+  for (int k = 0; k < 2; k++) {
+    if (s->b[k].buf) wl_buffer_destroy(s->b[k].buf);
+    for (int i = 0; i < s->b[k].dma.planes; i++) close(s->b[k].dma.fd[i]);
+    if (s->b[k].bo) gbm_bo_destroy(s->b[k].bo);
+  }
+  memset(s->b, 0, sizeof s->b); s->shm = NULL; s->cur = 0;
+}
+static int gpu_buffer(stream *s, int k) {
+  capture *c = &s->cap; uint64_t lin = DRM_FORMAT_MOD_LINEAR;
+  struct gbm_bo *bo = gbm_bo_create_with_modifiers2(s->gbm, s->w, s->h, c->fmt, s->linear ? &lin : c->mods, s->linear ? 1 : (unsigned)c->nmods, GBM_BO_USE_RENDERING);
+  if (!(s->b[k].bo = bo)) return -1;
+  bvc_dmabuf *b = &s->b[k].dma; *b = (bvc_dmabuf){ .width = (int)s->w, .height = (int)s->h, .fourcc = c->fmt, .modifier = gbm_bo_get_modifier(bo) };
+  struct zwp_linux_buffer_params_v1 *p = zwp_linux_dmabuf_v1_create_params(s->c.dma); int n = gbm_bo_get_plane_count(bo);
+  for (int i = 0; i < n && i < 4; i++) {
+    b->fd[i] = gbm_bo_get_fd_for_plane(bo, i); b->offset[i] = gbm_bo_get_offset(bo, i); b->stride[i] = gbm_bo_get_stride_for_plane(bo, i); b->planes++;
+    zwp_linux_buffer_params_v1_add(p, b->fd[i], (uint32_t)i, b->offset[i], b->stride[i], (uint32_t)(b->modifier >> 32), (uint32_t)b->modifier);
+  }
+  s->b[k].buf = zwp_linux_buffer_params_v1_create_immed(p, (int)s->w, (int)s->h, c->fmt, 0); zwp_linux_buffer_params_v1_destroy(p);
+  return 0;
 }
 static int gpu_open(stream *s) {
   if (s->gbm) return 0;
@@ -404,23 +419,10 @@ static int buffers_alloc(stream *s) {
     s->ew = (uint32_t)lround(s->w * k) & ~1u; s->eh = (uint32_t)lround(s->h * k) & ~1u;
     bvc_enc_close(s->enc); s->enc = NULL; s->resized = 1; s->encoded = 0;
   }
-  if (!s->use_shm && c->fmt && s->c.dma && gpu_open(s) == 0) {
-    uint64_t lin = DRM_FORMAT_MOD_LINEAR;
-    s->bo = gbm_bo_create_with_modifiers2(s->gbm, s->w, s->h, c->fmt, s->linear ? &lin : c->mods, s->linear ? 1 : (unsigned)c->nmods, GBM_BO_USE_RENDERING);
-    if (s->bo) {
-      bvc_dmabuf *b = &s->dma; *b = (bvc_dmabuf){ .width = (int)s->w, .height = (int)s->h, .fourcc = c->fmt, .modifier = gbm_bo_get_modifier(s->bo) };
-      struct zwp_linux_buffer_params_v1 *p = zwp_linux_dmabuf_v1_create_params(s->c.dma); int n = gbm_bo_get_plane_count(s->bo);
-      for (int i = 0; i < n && i < 4; i++) {
-        b->fd[i] = gbm_bo_get_fd_for_plane(s->bo, i); b->offset[i] = gbm_bo_get_offset(s->bo, i); b->stride[i] = gbm_bo_get_stride_for_plane(s->bo, i); b->planes++;
-        zwp_linux_buffer_params_v1_add(p, b->fd[i], (uint32_t)i, b->offset[i], b->stride[i], (uint32_t)(b->modifier >> 32), (uint32_t)b->modifier);
-      }
-      s->buf = zwp_linux_buffer_params_v1_create_immed(p, (int)s->w, (int)s->h, c->fmt, 0); zwp_linux_buffer_params_v1_destroy(p);
-      return 0;
-    }
-  }
+  if (!s->use_shm && c->fmt && s->c.dma && gpu_open(s) == 0 && gpu_buffer(s, 0) == 0) { gpu_buffer(s, 1); return 0; } /* works with one, only slower under load */
   if (!c->shm_ok || !s->c.shm) return -1;
-  s->use_shm = 1; s->buf = shm_buffer(&s->c, s->w, s->h, (uint32_t)c->shm_ok - 1, &s->shm, &s->shm_len);
-  return s->buf ? 0 : -1;
+  s->use_shm = 1; s->b[0].buf = shm_buffer(&s->c, s->w, s->h, (uint32_t)c->shm_ok - 1, &s->shm, &s->shm_len);
+  return s->b[0].buf ? 0 : -1;
 }
 static int enc_open(stream *s) {
   int order[2] = { BVC_HEVC, BVC_H264 }; char err[160] = "no codec in common", node[64]; char *rn = s->drm >= 0 ? drmGetRenderDeviceNameFromFd(s->drm) : NULL;
@@ -465,9 +467,15 @@ static int32_t follow(stream *s) {
 static void encode_now(stream *s) {
   int key = atomic_exchange(&s->want_key, 0) || !s->encoded; uint64_t t = bv_now(); int r = -1;
   if (!s->enc && enc_open(s) < 0) { cap_disarm(&s->cap); s->backoff = 100; return; }
+  uint64_t stamp = s->cap.stamp ? s->cap.stamp : t, gap = s->max_fps ? 1000000000ull / (unsigned)s->max_fps : 0; const bvc_dmabuf *dma = &s->b[s->cur].dma;
+  cap_disarm(&s->cap);
+  /* When a game fills the GPU, the compositor's copy and our colour conversion each wait a long turn for it. Asking for
+   * the next copy now lets both wait at once. Only when encoding is what holds us up, so the frame rate limit still holds. */
+  if (!s->use_shm && s->b[1].buf && s->encoded && s->info.encode_ns > gap) {
+    s->cur ^= 1; cap_arm(&s->cap, s->b[s->cur].buf, s->w, s->h); wl_display_flush(s->c.d);
+  }
   if (s->use_shm) r = bvc_enc_pixels(s->enc, s->shm, (int)s->w * 4, (int)s->w, (int)s->h, NULL, 0, (int64_t)s->frame_id, key, &s->pend);
-  else r = bvc_enc_dmabuf(s->enc, &s->dma, (int64_t)s->frame_id, key, &s->pend);
-  uint64_t stamp = s->cap.stamp ? s->cap.stamp : t; cap_disarm(&s->cap);
+  else r = bvc_enc_dmabuf(s->enc, dma, (int64_t)s->frame_id, key, &s->pend);
   if (r < 0) { /* this GPU can't read that layout: plain linear next, then through memory */
     if (key) s->want_key = 1;
     if (s->use_shm) { s->backoff++; return; }
@@ -525,7 +533,7 @@ int32_t bv_hypr_host_stream_next(uint64_t id, uint32_t timeout_ms, bv_frame *inf
     if (!s->cap.frame) {
       uint64_t gap = s->max_fps ? 1000000000ull / (unsigned)s->max_fps : 0, at = s->last_ns + gap - gap / 8;
       if (gap && now < at) { if (left <= 0) break; if (conn_wait(&s->c, s->wake, s->ev, (int64_t)(at - now) < left ? (int64_t)(at - now) : left) < 0) { r = BV_E_GONE; break; } read_events(s); continue; }
-      cap_arm(&s->cap, s->buf, s->w, s->h);
+      cap_arm(&s->cap, s->b[s->cur].buf, s->w, s->h);
     }
     if (conn_wait(&s->c, s->wake, s->ev, left) < 0) { r = bv_set_error(BV_E_GONE, "lost the connection to Hyprland"); break; }
     read_events(s);

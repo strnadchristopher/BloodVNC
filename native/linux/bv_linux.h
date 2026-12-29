@@ -24,7 +24,7 @@ int bv_dl_xkbcommon(void); int bv_dl_wayland_client(void); int bv_dl_systemd(voi
 /* sign.c: the "someone is connected" picture on X11 and layer-shell compositors. w = 0 takes it away. */
 int32_t bv_linux_sign(uint32_t w, uint32_t h, const uint8_t *bgra, size_t len);
 
-/* xserver.c: while a Wayland desktop is shared, keeps its X server reachable for programs that need X11. */
+/* xserver.c: while a Hyprland desktop is shared, keeps its X server reachable for programs that need X11. */
 void bv_x_open(int is_hypr); void bv_x_close(void); void bv_x_watched(int on);
 
 /* Every host backend exports the bv_host_* functions under its own prefix. */

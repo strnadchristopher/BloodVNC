@@ -27,7 +27,10 @@ int32_t bv_host_sessions(uint8_t *b, size_t cap) {
 }
 int32_t bv_host_sessions_wait(uint32_t ms) { nap(ms); return 0; }
 static _Atomic uint64_t good = UINT64_MAX; /* set by recover, taken by the next frame */
-int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { if (!c->codecs) return BV_E_INVALID; made = 0; atomic_store(&good, UINT64_MAX); *s = 1; started = 1; return 0; }
+int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) {
+  fprintf(stderr, "stub host: codecs %u\n", (unsigned)c->codecs);
+  if (!(c->codecs & knob("BV_STUB_ENCODES", BV_CODEC_H264))) return BV_E_UNSUPPORTED;
+  made = 0; atomic_store(&good, UINT64_MAX); *s = 1; started = 1; return 0; }
 int32_t bv_host_stream_next(uint64_t s, uint32_t ms, bv_frame *f, uint8_t *b, size_t cap) {
   if (!started) return BV_E_GONE;
   /* BV_STUB_BYTES sets the size of a picture. A rate limit shrinks it, as an encoder would at 60 fps. */
@@ -66,7 +69,7 @@ int32_t bv_host_features(uint64_t s) { return knob("BV_STUB_RELATIVE", 1) ? BV_F
 int32_t bv_host_presence(const uint8_t *w, size_t n) { return getenv("BV_STUB_SIGN") ? BV_E_UNSUPPORTED : 0; }
 int32_t bv_clipboard_next(uint32_t ms, uint8_t *b, size_t cap) { nap(ms); return 0; }
 int32_t bv_clipboard_set(const uint8_t *t, size_t n) { return 0; }
-int32_t bv_view_codecs(void) { return BV_CODEC_H264; }
+int32_t bv_view_codecs(void) { return (int32_t)knob("BV_STUB_DECODES", BV_CODEC_H264); }
 int32_t bv_view_open(const bv_view_config *c, const uint8_t *t, size_t n, uint64_t *v) { *v = 9; return 0; }
 int32_t bv_view_submit(uint64_t v, const bv_frame *f, const uint8_t *d, size_t n) {
   nap(knob("BV_STUB_DECODE_MS", 0));

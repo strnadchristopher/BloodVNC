@@ -70,7 +70,10 @@ API int32_t bv_host_open(void) {
   int32_t r = bv_set_error(BV_E_UNSUPPORTED, "no graphical session found");
   for (int i = 0; i < 5; i++) {
     if (!all[i].open || (want ? strcmp(want, all[i].name) != 0 : !ok[i])) continue;
-    if ((r = all[i].open()) >= 0) { cur = &all[i]; if (wl && cur->open != bv_login_host_open) bv_x_open(!strcmp(cur->name, "hyprland")); return r; }
+    if ((r = all[i].open()) >= 0) { cur = &all[i];
+      /* Only Hyprland. Sway makes no spare socket to repair from, and its X server starts just from being looked at. */
+      if (!strcmp(cur->name, "hyprland")) bv_x_open(1);
+      return r; }
   }
   return r;
 }

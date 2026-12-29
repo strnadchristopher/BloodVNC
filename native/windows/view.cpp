@@ -73,6 +73,7 @@ struct View {
   bv_cursor remote = {};      // the host's pointer, drawn into the picture while the mouse is captured
   uint8_t *remote_px = nullptr;
   bool remote_new = false;
+  bool remote_moved = false;  // the drawing thread has yet to show it
 
   // Everything drawn. gpu guards the context, the swap chain and the fields below it.
   SRWLOCK dec_lock = SRWLOCK_INIT;
@@ -755,33 +756,54 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 DWORD WINAPI draw_loop(void *arg) {
   View *v = (View *)arg;
   bool sync = env_on(L"BLOODVNC_GPU_SYNC"); // for measuring only
+  // While captured, the host's pointer is part of the picture. It goes along with the next one while video is flowing,
+  // and gets a drawing of its own only when no picture comes.
+  const uint64_t ms = 1000000, video_gap = 25 * ms, pointer_gap = 8 * ms;
+  uint64_t picture_at = 0, drawn_at = 0;
+  bool moved = false;
   for (;;) {
-    WaitForSingleObject(v->next_ready, INFINITE);
+    uint64_t at = picture_at + video_gap > drawn_at + pointer_gap ? picture_at + video_gap : drawn_at + pointer_gap, now = bvw_now_ns();
+    WaitForSingleObject(v->next_ready, !moved ? INFINITE : at > now ? (DWORD)((at - now + ms - 1) / ms) : 0);
+    {
+      Lock l(v->clock);
+      if (v->remote_moved) { moved = true; v->remote_moved = false; }
+    }
+    if (!v->captured) moved = false;
+    bool due = moved && bvw_now_ns() >= at;
     HRESULT hr = S_OK;
+    bool drew = false;
     {
       Picture pic;
       Lock gl(v->gpu);
       bv_frame f;
       uint64_t t0, t1;
+      bool fresh;
       {
         Lock l(v->next_lock);
         if (v->stop) return 0;
-        if (!v->has_next) continue;
-        swap(v->next, pic);
-        f = v->next_info; t0 = v->next_t0; t1 = v->next_t1; v->has_next = false;
+        fresh = v->has_next;
+        if (fresh) { swap(v->next, pic); f = v->next_info; t0 = v->next_t0; t1 = v->next_t1; v->has_next = false; }
       }
-      hr = v->dev ? take_picture(v, pic) : DXGI_ERROR_DEVICE_REMOVED;
-      if (SUCCEEDED(hr)) {
-        v->vid_w = f.width; v->vid_h = f.height; v->frame_flags = f.flags; v->has_frame = true;
+      if (fresh) {
+        hr = v->dev ? take_picture(v, pic) : DXGI_ERROR_DEVICE_REMOVED;
+        if (SUCCEEDED(hr)) { v->vid_w = f.width; v->vid_h = f.height; v->frame_flags = f.flags; v->has_frame = true; }
+      }
+      if (SUCCEEDED(hr) && (fresh || due)) {
         hr = draw(v);
+        drew = true;
         if (sync && SUCCEEDED(hr)) { v->ctx->End(v->done.p); BOOL ok; while (v->ctx->GetData(v->done.p, &ok, sizeof ok, 0) == S_FALSE) YieldProcessor(); }
       }
-      if (SUCCEEDED(hr)) {
+      if (fresh && SUCCEEDED(hr)) {
         uint64_t t2 = bvw_now_ns();
         if (v->stats.last_id && f.id > v->stats.last_id + 1) v->stats.dropped += f.id - v->stats.last_id - 1;
         v->stats.last_id = f.id; v->stats.decode_ns = t1 - t0; v->stats.present_ns = t2 - t0;
-        v->stats.presented_at_ns = t2;
+        v->stats.presented_at_ns = picture_at = t2;
       }
+    }
+    if (drew) {
+      drawn_at = bvw_now_ns();
+      if (moved && v->captured) place_let_go(v);
+      moved = false;
     }
     if (FAILED(hr)) { // driver update, sleep or a GPU switch
       {
@@ -837,7 +859,11 @@ int32_t open_decoder(View *v, const bv_frame *f) {
 
 // ---- ABI -----------------------------------------------------------------------------------------
 
-extern "C" int32_t bv_view_codecs(void) { return bvw_decoder_codecs(); }
+// Microsoft's HEVC decoder can hold pictures back (10 of them, measured), so a still screen would miss its last change.
+extern "C" int32_t bv_view_codecs(void) {
+  int32_t m = bvw_decoder_codecs();
+  return m & BV_CODEC_H264 ? m | BV_CODEC_H264_FIRST : m;
+}
 
 extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title, size_t title_len, uint64_t *out) {
   if (!cfg || !out) return bvw_fail(BV_E_INVALID, "missing view settings");
@@ -1022,8 +1048,9 @@ extern "C" int32_t bv_view_cursor(uint64_t view, const bv_cursor *c, const uint8
       if (auto *px = (uint8_t *)malloc(n)) { memcpy(px, bgra, n); free(v->remote_px); v->remote_px = px; v->remote = *c; v->remote_new = true; }
     }
     v->remote.x = c->x; v->remote.y = c->y; v->remote.visible = c->visible;
+    v->remote_moved = true;
   }
-  if (v->captured) { place_let_go(v); Lock l(v->gpu); draw(v); }
+  if (v->captured && v->next_ready) SetEvent(v->next_ready); // never draw here: a busy mouse would hold up the video
   PostMessageW(v->hwnd, WM_BV_CURSOR, 0, 0);
   if (old) DestroyCursor(old);
   return 0;

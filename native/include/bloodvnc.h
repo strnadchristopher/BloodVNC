@@ -39,6 +39,7 @@ int32_t bv_abi_version(void);
 
 /* ---- Codecs ------------------------------------------------------------------------------ */
 enum { BV_CODEC_H264 = 1, BV_CODEC_HEVC = 2, BV_CODEC_AV1 = 4 }; /* also used as mask bits */
+#define BV_CODEC_H264_FIRST 0x100 /* only from bv_view_codecs: ask for H.264 alone, and the rest if no picture comes */
 
 enum {
   BV_FRAME_KEY = 1u << 0,

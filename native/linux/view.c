@@ -43,6 +43,7 @@ static struct {
   int in_overlay, focused, grab, scale; uint8_t down[232], btn; float wheel_x, wheel_y; /* down, btn: what the host thinks is held */
   atomic_int capture; atomic_uint polls; int guarded, hush; /* hush: just released from a game that may still hold the host's pointer */
   bv_cursor at; int cw, ch;    /* the host's pointer, drawn while captured; under lock */
+  int moved; uint64_t drawn;   /* `at` has yet to be shown; when anything was last drawn; under lock */
 } V = { .lock = PTHREAD_MUTEX_INITIALIZER, .qlock = PTHREAD_MUTEX_INITIALIZER };
 
 static const char VS[] = "attribute vec2 p;varying vec2 t;uniform vec4 box;void main(){t=p;gl_Position=vec4(box.xy+p*box.zw,0.,1.);}";
@@ -103,6 +104,7 @@ static void draw(void) {
     glDrawArrays_(GL_TRIANGLE_STRIP, 0, 4); glDisable_(GL_BLEND);
   }
   SDL_GL_SwapWindow(V.win);
+  V.moved = 0; V.drawn = bv_now();
 }
 
 static int show_dmabuf(const bvc_frame *f) {
@@ -271,7 +273,16 @@ static void take_cursor(void) {
     V.cur_hidden = !V.cur.visible; V.cur_new = 0; show_cursor();
   }
   pthread_mutex_unlock(&V.qlock);
-  if (atomic_load(&V.capture)) redraw();
+}
+/* While captured, the host's pointer is part of the picture. It goes along with the next one while video is flowing, and
+ * gets a drawing of its own only when no picture comes: a busy mouse would hold up the video. Returns ms until then, or `ms`. */
+static int pointer_due(int ms) {
+  pthread_mutex_lock(&V.lock);
+  uint64_t a = V.st.presented_at_ns + 25000000, b = V.drawn + 8000000, at = a > b ? a : b, now = bv_now();
+  int wait = !V.moved || !atomic_load(&V.capture) ? ms : at > now ? (int)((at - now + 999999) / 1000000) : 0;
+  pthread_mutex_unlock(&V.lock);
+  if (!wait && ms) { redraw(); return ms; }
+  return ms < 0 || wait < ms ? wait : ms;
 }
 
 /* ---- pointer capture ---- */
@@ -387,7 +398,7 @@ API int32_t bv_view_poll(uint64_t v, uint32_t ms, bv_event *out, size_t max) {
   NEED(v);
   atomic_fetch_add(&V.polls, 1);
   SDL_Event e;
-  if (!V.qn && SDL_WaitEventTimeout(&e, ms > 0x7fffffff ? -1 : (int)ms)) {
+  if (!V.qn && SDL_WaitEventTimeout(&e, pointer_due(ms > 0x7fffffff ? -1 : (int)ms))) {
     do { if (e.type == V.wake) take_cursor(); else on_event(&e); } while (V.qn < 250 && SDL_PollEvent(&e));
   }
   int n = V.qn < (int)max ? V.qn : (int)max;
@@ -425,7 +436,7 @@ API int32_t bv_view_cursor(uint64_t v, const bv_cursor *info, const uint8_t *px,
       glTexImage2D_(GL_TEXTURE_2D, 0, GL_RGBA, (int)info->width, (int)info->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px); current(0);
       V.at = *info; V.cw = (int)info->width; V.ch = (int)info->height;
     }
-    V.at.x = info->x; V.at.y = info->y; V.at.visible = info->visible;
+    V.at.x = info->x; V.at.y = info->y; V.at.visible = info->visible; V.moved = 1;
   }
   pthread_mutex_unlock(&V.lock);
   pthread_mutex_lock(&V.qlock);

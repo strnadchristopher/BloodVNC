@@ -79,13 +79,13 @@ $env:BLOODVNC_DATA = "$PWD\h"; $code = (& .\bloodvnc.exe code | Out-String) -rep
 Check 'the right code pairs' ((& .\bloodvnc.exe hosts | Out-String).Contains('127.0.0.1'))
 Stop-Process $new -Force -ErrorAction SilentlyContinue
 
-# Sharing from the window itself, by its switch.
+# Sharing from the window itself, by its switch. It sits above the 48 pixel "Paired devices" row, which shows once a device has paired.
 Stop-Process $server -Force -ErrorAction SilentlyContinue; Start-Sleep 1
 $env:BLOODVNC_DATA = "$PWD\h"
 $share = Start-Process "$PWD\bloodvnc-window.exe" -PassThru -RedirectStandardError out\w-share-err.txt
 Start-Sleep 6; $share.Refresh(); $h = $share.MainWindowHandle; [W]::SetForegroundWindow($h) | Out-Null
 [W]::GetClientRect($h, [ref]$r) | Out-Null
-$p.X = $r.Rt - 69; $p.Y = $r.B - 58; [W]::ClientToScreen($h, [ref]$p) | Out-Null
+$p.X = $r.Rt - 69; $p.Y = $r.B - 106; [W]::ClientToScreen($h, [ref]$p) | Out-Null
 [W]::SetCursorPos($p.X, $p.Y) | Out-Null; Start-Sleep -Milliseconds 300
 [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 Start-Sleep 5; Shot 'w8-sharing'

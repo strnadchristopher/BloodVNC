@@ -64,25 +64,37 @@ static int server_of(int comp) {
   if (d) closedir(d);
   return yes;
 }
-/* 1 when the lock names no running process. */
+/* 1 when the lock names no running process. Never waits: anybody could have put a pipe there. */
 static int lock_stale(const char *path) {
-  char b[12] = ""; struct stat st; int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW); if (fd < 0) return errno == ENOENT;
+  char b[12] = ""; struct stat st; int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); if (fd < 0) return errno == ENOENT;
   ssize_t n = read(fd, b, 11); int mine = fstat(fd, &st) == 0 && st.st_uid == getuid(); close(fd);
   int pid = n == 11 ? atoi(b) : 0;
   return mine && pid > 0 && kill(pid, 0) < 0 && errno == ESRCH;
+}
+/* Puts `t` in place of `path`, whose old file ends up at `t`. A server may have come up on it since it was looked at, so
+ * what came out is checked, and goes back when it is in use. */
+static int swap(const char *t, const char *path) { return renameat2(AT_FDCWD, t, AT_FDCWD, path, RENAME_EXCHANGE) == 0; }
+static int swap_lock(const char *t, const char *path) {
+  if (!swap(t, path)) return 0;
+  if (lock_stale(t)) return 1;
+  swap(t, path); return 0;
+}
+static int swap_socket(const char *t, const char *path, int comp) {
+  if (!swap(t, path)) return 0;
+  int was = listener(t); if (was < 0 || was == comp) return 1;
+  swap(t, path); return 0;
 }
 static int put_lock(const char *path, int comp) {
   char t[64], b[16]; snprintf(t, sizeof t, "/tmp/.bvnc-x-%d", (int)getpid()); unlink(t);
   int fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444); if (fd < 0) return 0;
   int n = snprintf(b, sizeof b, "%10d\n", comp), ok = write(fd, b, (size_t)n) == n; close(fd);
   /* link() fails if somebody made one meanwhile. Only a stale one is replaced. */
-  ok = ok && (link(t, path) == 0 || (errno == EEXIST && lock_stale(path) && rename(t, path) == 0));
+  ok = ok && (link(t, path) == 0 || (errno == EEXIST && lock_stale(path) && swap_lock(t, path)));
   unlink(t); return ok;
 }
-static int put_socket(const char *spare, const char *path) {
+static int put_socket(const char *spare, const char *path, int comp) {
   char t[64]; snprintf(t, sizeof t, DIR_X "/.bvnc-%d", (int)getpid()); unlink(t);
-  int l = listener(path); /* looked at again: a server may have come up on it since */
-  int ok = l == X_NONE ? link(spare, path) == 0 : link(spare, t) == 0 && rename(t, path) == 0;
+  int ok = link(spare, path) == 0 || (errno == EEXIST && link(spare, t) == 0 && swap_socket(t, path, comp));
   unlink(t); return ok;
 }
 
@@ -113,12 +125,20 @@ static state look(int *wrong) {
   if (hypr && !server) { ++*wrong; return ST_LOST; }
   if (whole && !lock_stale(lock)) { good.n = n; good.server = server; good.s = st; *wrong = 0; return ST_OK; }
   if (++*wrong < 2) return l == comp ? ST_OK : ST_UNKNOWN;
-  if (!whole && (l == 0 || lstat(spare, &sp) < 0 || !S_ISSOCK(sp.st_mode) || listener(spare) != comp || !put_socket(spare, real))) return l == comp ? ST_OK : ST_LOST;
+  if (!whole && (l == 0 || lstat(spare, &sp) < 0 || !S_ISSOCK(sp.st_mode) || listener(spare) != comp || !put_socket(spare, real, comp))) return l == comp ? ST_OK : ST_LOST;
   if (!whole) fprintf(stderr, "X11 programs couldn't reach this desktop: %s was gone. Put it back.\n", real);
   if (lock_stale(lock) && put_lock(lock, comp)) fprintf(stderr, "Put back %s, so other programs leave display :%d alone.\n", lock, n);
   *wrong = 0; return ST_OK;
 }
 
+/* Hyprland goes without a server when Xwayland isn't installed. Asking it again, or signing out, wouldn't change that. */
+static int installed(void) {
+  const char *p = getenv("PATH"); char f[4096]; if (!p) return 1;
+  for (size_t n; *p; p += n + (p[n] == ':')) {
+    n = strcspn(p, ":"); if (n && snprintf(f, sizeof f, "%.*s/Xwayland", (int)n, p) < (int)sizeof f && access(f, X_OK) == 0) return 1;
+  }
+  return 0;
+}
 /* 1 when Hyprland was asked to start its X server, 2 when that has to wait until nobody is viewing, 0 when its settings
  * turn X11 off, -1 when it can't be told. */
 __attribute__((weak)) int bv_hypr_x_start(void) { return -1; }
@@ -136,7 +156,7 @@ static void *run(void *arg) {
     /* Hyprland can be asked for a server if it never started one. After a crash it can't (0.57), and one that still runs
      * but can't be reached has programs open. Once: it might not be able to. */
     if (lost >= 5 && !tried && hypr) {
-      int comp = compositor(), r = comp && display_of(comp) < 0 && !server_of(comp) ? bv_hypr_x_start() : -1; tried = r != 2; waiting = r == 2; off = r == 0;
+      int comp = compositor(), r = comp && display_of(comp) < 0 && !server_of(comp) ? installed() ? bv_hypr_x_start() : 0 : -1; tried = r != 2; waiting = r == 2; off = r == 0;
       if (r == 1) { fprintf(stderr, "This desktop had no X server. Asked Hyprland to start one.\n"); lost = 0; }
     }
     /* It may still be starting, be turned off on purpose, or belong to a helper of a compositor other than Hyprland. */

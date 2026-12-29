@@ -45,6 +45,21 @@ int main(void) {
   CHECK("lock of a dead process: replaced", twice() == ST_OK && lock_pid() == me);
   lock_of(1); CHECK("lock of a live process: left alone", twice() == ST_OK && lock_pid() == 1); lock_of(me);
 
+  unlink("/tmp/.X1-lock"); if (mkfifo("/tmp/.X1-lock", 0666)) return 2;
+  alarm(20); CHECK("a pipe as the lock: doesn't hang, left alone", twice() == ST_OK && lstat("/tmp/.X1-lock", &a) == 0 && S_ISFIFO(a.st_mode));
+  bv_x_open(0); usleep(300000); bv_x_close(); alarm(0); CHECK("a pipe as the lock: closing doesn't hang", 1); lock_of(me);
+
+  /* Somebody came up between the look and the swap. */
+  unlink(DIR_X "/X1"); p = other(); stat(DIR_X "/X1", &a); if (link(DIR_X "/X1_", DIR_X "/t")) return 2;
+  CHECK("server came up meanwhile: swap refused", !swap_socket(DIR_X "/t", DIR_X "/X1", me)); stat(DIR_X "/X1", &b);
+  CHECK("server came up meanwhile: has its socket back", a.st_ino == b.st_ino && listener(DIR_X "/X1") == p); unlink(DIR_X "/t"); end(p);
+  lock_of(1); if (!(p = open("/tmp/t", O_WRONLY | O_CREAT, 0444))) return 2; dprintf(p, "%10d\n", me); close(p);
+  CHECK("lock came up meanwhile: swap refused, lock back", !swap_lock("/tmp/t", "/tmp/.X1-lock") && lock_pid() == 1); unlink("/tmp/t"); lock_of(me);
+
+  mkdir("/tmp/e", 0700); mkdir("/tmp/b", 0700); close(open("/tmp/b/Xwayland", O_WRONLY | O_CREAT, 0755));
+  setenv("PATH", "/tmp/e::/tmp/none", 1); CHECK("Xwayland not installed: known", !installed());
+  setenv("PATH", "/tmp/e:/tmp/b", 1); CHECK("Xwayland installed: found", installed());
+
   unlink(DIR_X "/X1"); p = other(); stat(DIR_X "/X1", &a);
   CHECK("taken by a live server: said so", twice() == ST_TAKEN); stat(DIR_X "/X1", &b); CHECK("taken: their socket is left alone", a.st_ino == b.st_ino);
   end(p); CHECK("they died and left a dead socket: put back", listener(DIR_X "/X1") == X_DEAD && twice() == ST_OK && listener(DIR_X "/X1") == me);

@@ -1,4 +1,4 @@
-/* Keeps X11 programs able to open on a shared Wayland desktop, for as long as the host is open.
+/* Keeps X11 programs able to open on a shared Hyprland desktop, for as long as the host is open.
  *
  * They find the desktop's X server through /tmp/.X11-unix/X<n>. A second X server or a nested compositor that sees no
  * lock file in /tmp/.X<n>-lock takes the same number, replaces that socket, and deletes it when it ends. The desktop's

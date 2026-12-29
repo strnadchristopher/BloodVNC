@@ -184,7 +184,7 @@ int32_t bv_host_sessions_wait(uint32_t timeout_ms) {
     bv_frame _pendingInfo;
     BOOL _force, _closed, _resized;
     uint64_t _retryAt;
-    IOPMAssertionID _awake;
+    IOPMAssertionID _awake, _active;
     // Desktop spanning several displays: copied into one picture on the GPU.
     id<MTLCommandQueue> _gpu;
     CVMetalTextureCacheRef _cache;
@@ -715,7 +715,9 @@ static CGEventFlags modifier_bit(uint32_t usage) {
     pthread_mutex_unlock(&_inMu);
     [self stopSources];
     if (_awake) IOPMAssertionRelease(_awake);
-    _awake = 0;
+    // macOS only lets go of this one by itself when display sleep is on.
+    if (_active) IOPMAssertionRelease(_active);
+    _awake = _active = 0;
 }
 - (void)dealloc {
     [_enc invalidate];
@@ -744,8 +746,7 @@ int32_t bv_host_stream_start(const bv_stream_config *cfg, uint64_t *stream) {
         }
         BVStream *s = [[BVStream alloc] initWithConfig:cfg];
         // Wake the display and keep it on only while someone is watching.
-        IOPMAssertionID wake = 0;
-        IOPMAssertionDeclareUserActivity(CFSTR("BloodVNC connection"), kIOPMUserActiveRemote, &wake);
+        IOPMAssertionDeclareUserActivity(CFSTR("BloodVNC connection"), kIOPMUserActiveRemote, &s->_active);
         IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionLevelOn, CFSTR("BloodVNC connection"), &s->_awake);
         int32_t r = [s start];
         if (r < 0) { [s close]; return r; }

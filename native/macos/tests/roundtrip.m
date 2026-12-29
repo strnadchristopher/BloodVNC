@@ -125,6 +125,57 @@ static void codec_test(uint32_t codec, int w, int h) {
     [dec invalidate];
 }
 
+// Headers of a 4096x4096 picture of which only 640x360 is visible.
+static const uint8_t kCropH264[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x3c, 0xda, 0x00, 0x40, 0x00, 0x20, 0x1e, 0x00, 0x6c, 0x18, 0x01, 0xd3, 0x70, 0x11, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x14, 0x0f, 0x08, 0x04, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00};
+static const uint8_t kCropHEVC[] = {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0xb4, 0x95, 0x98, 0x09, 0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0xb4, 0xa0, 0x00, 0x80, 0x08, 0x00, 0x40, 0x07, 0x00, 0x36, 0x0c, 0x00, 0xe9, 0xb9, 0x65, 0x66, 0x92, 0x4c, 0xaf, 0x01, 0x68, 0x08, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x00, 0x50, 0x40, 0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40, 0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xaf, 0x00};
+
+static bool refused_for_size(BVDecoder *dec, const uint8_t *p, size_t n, bv_frame *f) {
+    int32_t st = 0;
+    CVPixelBufferRef out = [dec decode:p length:n info:f status:&st];
+    if (out) CVPixelBufferRelease(out);
+    uint8_t why[200] = {0};
+    bv_last_error(why, sizeof why - 1);
+    return !out && st == BV_E_INVALID && strstr((char *)why, "announced");
+}
+
+// A picture must have the size its frame header gives, or it is refused before the decoder sees it.
+static void size_test(uint32_t codec, int w, int h) {
+    BVEncoder *enc = [[BVEncoder alloc] initWithWidth:w height:h codec:codec fps:60 kbps:0];
+    BVDecoder *dec = [BVDecoder new];
+    CVPixelBufferRef a = frame(w, h, 0), b = frame(w, h, 1);
+    bv_frame f = {0}, g = {0};
+    NSData *key = [enc encode:a info:&f], *next = [enc encode:b info:&g];
+    int32_t st;
+    uint32_t lies[][2] = {{640, 360}, {w - 64, h}, {w, h - 64}, {w + 2, h}, {w, h + 2}, {0, 0}, {UINT32_MAX, UINT32_MAX}, {h, w}};
+    for (size_t i = 0; i < sizeof lies / sizeof *lies; i++) {
+        bv_frame lie = f;
+        lie.width = lies[i][0], lie.height = lies[i][1];
+        CHECK(refused_for_size(dec, key.bytes, key.length, &lie), "%dx%d passed as %ux%u", w, h, lie.width, lie.height);
+        CVPixelBufferRef out = [dec decode:next.bytes length:next.length info:&g status:&st];
+        CHECK(!out && st == BV_E_AGAIN, "a picture after a refused one gave %d", st);
+        if (out) CVPixelBufferRelease(out);
+    }
+    CVPixelBufferRef out = [dec decode:key.bytes length:key.length info:&f status:&st];
+    CHECK(out, "the honest key frame gave %d", st);
+    if (out) CVPixelBufferRelease(out);
+    bv_frame lie = g;
+    lie.width = 640, lie.height = 360;
+    CHECK(refused_for_size(dec, next.bytes, next.length, &lie), "a later picture passed with a false size");
+    out = [dec decode:key.bytes length:key.length info:&f status:&st];
+    CHECK(out, "no way back after a refusal: %d", st);
+    if (out) CVPixelBufferRelease(out);
+
+    const uint8_t *crop = codec == BV_CODEC_HEVC ? kCropHEVC : kCropH264;
+    size_t n = codec == BV_CODEC_HEVC ? sizeof kCropHEVC : sizeof kCropH264;
+    bv_frame c = {.id = 1, .width = 640, .height = 360, .codec = codec, .flags = BV_FRAME_KEY};
+    CHECK(refused_for_size(dec, crop, n, &c), "a cropped 4096x4096 picture passed as 640x360");
+    printf("%s %dx%d: false sizes refused, honest pictures decode again afterwards\n", codec == BV_CODEC_HEVC ? "hevc" : "h264", w, h);
+    CVPixelBufferRelease(a);
+    CVPixelBufferRelease(b);
+    [enc invalidate];
+    [dec invalidate];
+}
+
 static void view_test(uint32_t codec, int w, int h, int n) {
     uint64_t v = 0;
     bv_view_config c = {.width = (uint32_t)w, .height = (uint32_t)h, .codec = codec, .flags = BV_VIEW_HIDDEN};
@@ -192,6 +243,8 @@ int main(void) {
         printf("%d keys map both ways; decodes mask %d\n", keys, bv_view_codecs());
         codec_test(BV_CODEC_HEVC, 1280, 720);
         codec_test(BV_CODEC_H264, 1280, 720);
+        uint32_t both[] = {BV_CODEC_HEVC, BV_CODEC_H264};
+        for (int i = 0; i < 2; i++) size_test(both[i], 1920, 1080), size_test(both[i], 1366, 768), size_test(both[i], 3840, 2160);
         if (getenv("CODEC_ONLY")) return g_bad != 0;
         view_test(BV_CODEC_HEVC, 2560, 1440, 300);
         view_test(BV_CODEC_HEVC, 3840, 2160, 300);

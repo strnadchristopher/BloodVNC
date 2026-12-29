@@ -1,4 +1,5 @@
 #include "decode.h"
+#include "hevc_size.h"
 #include <mferror.h>
 #include <codecapi.h>
 #include <strmif.h>
@@ -64,6 +65,9 @@ int32_t bvw_decoder_codecs() {
 
 int32_t Decoder::open(uint32_t codec, uint32_t w, uint32_t h, ID3D11Device *device, bool hardware) {
   close();
+  codec_ = codec; w_ = w; h_ = h;
+  // Only what bv_view_codecs offers: another computer can't pick a decoder whose size isn't checked.
+  if (codec != BV_CODEC_H264 && codec != BV_CODEC_HEVC) return bvw_fail(BV_E_UNSUPPORTED, "no decoder for this video format");
   const MfApi *mf = bvw_mf();
   if (!mf) return bvw_fail(BV_E_UNSUPPORTED, "Media Foundation is not installed on this Windows");
   HRESULT hr = find_decoder(codec, mft_.out());
@@ -116,11 +120,13 @@ HRESULT Decoder::pick_output() {
     GUID sub = {};
     t->GetGUID(MF_MT_SUBTYPE, &sub);
     if (sub != MFVideoFormat_NV12) continue;
-    hr = mft_->SetOutputType(0, t.p, 0);
-    if (FAILED(hr)) return hr;
     UINT64 size = 0;
     t->GetUINT64(MF_MT_FRAME_SIZE, &size);
     cw_ = (uint32_t)(size >> 32); ch_ = (uint32_t)size;
+    // The video comes from another computer, so it doesn't get to choose how much memory it takes.
+    if (!bvw_size_fits(cw_, w_) || !bvw_size_fits(ch_, h_)) return MF_E_INVALIDMEDIATYPE;
+    hr = mft_->SetOutputType(0, t.p, 0);
+    if (FAILED(hr)) return hr;
     UINT32 stride = 0;
     stride_ = SUCCEEDED(t->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride)) && (int32_t)stride > 0 ? stride : cw_;
     MFT_OUTPUT_STREAM_INFO info = {};
@@ -136,6 +142,7 @@ int32_t Decoder::decode(const uint8_t *data, size_t len, uint64_t id, Picture *o
   const MfApi *mf = bvw_mf();
   if (!mf || !mft_) return bvw_fail(BV_E_INVALID, "decoder is closed");
   if (!len || len > 64u << 20) return bvw_fail(BV_E_INVALID, "bad frame size");
+  if (codec_ == BV_CODEC_HEVC && !bvw_hevc_size_ok(data, len, w_, h_)) return bvw_fail(BV_E_FAIL, "the video isn't the size its frame announced");
   Com<IMFMediaBuffer> buf;
   Com<IMFSample> in;
   BYTE *dst = nullptr;
@@ -166,6 +173,7 @@ int32_t Decoder::decode(const uint8_t *data, size_t len, uint64_t id, Picture *o
     if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return got;
     if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
       hr = pick_output();
+      if (hr == MF_E_INVALIDMEDIATYPE) return bvw_fail(BV_E_FAIL, "the video isn't the size its frame announced", hr);
       if (FAILED(hr)) return bvw_fail(BV_E_FAIL, "decoder changed to an unusable format", hr);
       continue;
     }

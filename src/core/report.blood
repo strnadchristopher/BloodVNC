@@ -27,15 +27,17 @@ pub fn tally_read(t: Tally) -> (u64, u64) {
     (0, t.worst)
 }
 
-pub struct Report { pictures: std.sync.Mutex<Tally>, control: std.sync.Mutex<Tally>, priv lines: std.sync.Mutex<Vec<str>> }
+/// `pictures` counts while the mouse is free, `held` while it is captured.
+pub struct Report { pictures: std.sync.Mutex<Tally>, held: std.sync.Mutex<Tally>, control: std.sync.Mutex<Tally>, priv lines: std.sync.Mutex<Vec<str>> }
 
 pub fn report_new() -> Report {
-    Report { pictures: std.sync.Mutex.new(tally()), control: std.sync.Mutex.new(tally()), lines: std.sync.Mutex.new<Vec<str>>([]) }
+    Report { pictures: std.sync.Mutex.new(tally()), held: std.sync.Mutex.new(tally()), control: std.sync.Mutex.new(tally()), lines: std.sync.Mutex.new<Vec<str>>([]) }
 }
 
 pub fn report_drop(move r: Report) {
-    let Report { pictures, control, lines } = move r
+    let Report { pictures, held, control, lines } = move r
     let _ = std.sync.Mutex.into_inner(move pictures)
+    let _ = std.sync.Mutex.into_inner(move held)
     let _ = std.sync.Mutex.into_inner(move control)
     let _ = std.sync.Mutex.into_inner(move lines)
 }
@@ -47,12 +49,23 @@ pub fn report_line(r: Report, line: str) {
     }
 }
 
+/// Keeps the reports of the last windows as `latency-1.txt` (newest) to `latency-5.txt`, so a bad day can be compared.
+pub fn report_keep(dir: str) needs { std.sys.Fs } {
+    for i in 0u64..5 {
+        let n = 4 - i
+        let from = if n == 0 { "$dir/latency.txt" } else { "$dir/latency-$n.txt" }
+        try { if std.sys.Fs.exists(from)? { std.sys.Fs.rename(from, "$dir/latency-${n + 1}.txt")? } } catch { _ => {} }
+    }
+}
+
 pub fn report_save(r: Report, dir: str) needs { std.sys.Fs } {
     let (typical, worst) = r.pictures.with { mut t => tally_read(t) }
+    let (held, held_worst) = r.held.with { mut t => tally_read(t) }
     let (reply, slowest) = r.control.with { mut t => tally_read(t) }
     let b = std.bytes.Bytes.new()
     b.push_str("BloodVNC $VERSION delay report\n")
     b.push_str("Picture behind the other computer: typical $typical ms, worst $worst ms\n")
+    if held_worst > 0 { b.push_str("The same while the mouse was captured: typical $held ms, worst $held_worst ms\n") }
     b.push_str("Mouse and key round trip: typical $reply ms, worst $slowest ms\n\nThe last seconds, one line each:\n")
     r.lines.with { mut l => for x in l { b.push_str(x) } }
     // Not synced to disk: a busy disk would hold up closing the window.

@@ -137,12 +137,26 @@ priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened,
     }
 }
 
+/// From `view_codecs`: H.264 is the better choice here, although the others work too.
+const H264_FIRST: u32 = 0x100
+
+/// What to ask a host for at first.
+pub fn first_codecs(decodes: u32) -> u32 { if decodes & H264_FIRST != 0 { 1 } else { decodes } }
+
+/// What to ask for when that brought no picture: a host may only make the others. Then back again, since it may
+/// just have been slow.
+pub fn next_codecs(decodes: u32, asked: u32) -> u32 {
+    let every = decodes & ~H264_FIRST
+    if asked == every { first_codecs(decodes) } else { every }
+}
+
 priv fn shown_name(o: ViewOptions) -> str { if o.label == "" { o.address.clone() } else { o.label.clone() } }
 
 /// Shows the remote screen until the window closes. Call it on the main thread.
 pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let cfg = o.config
-    cfg.codecs = Native.view_codecs().to_u32()
+    let decodes = Native.view_codecs().to_u32()
+    cfg.codecs = first_codecs(decodes)
     let first = join(dir, o)?
     let handle = [0u64]
     let shape = ViewConfig { width: cfg.width, height: cfg.height, codec: 1, flags: VIEW_GRAB_KEYS | (if o.fullscreen { VIEW_FULLSCREEN } else { 0 }) }
@@ -293,6 +307,10 @@ priv fn tell(s: Seen, fd: std.os.Fd, kind: u8, body: [u8]) needs { std.sys.Net, 
 priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, mut flags: u32, mut bar: Bar, o: ViewOptions) -> bool needs { std.sys.Net, std.sys.Clock, Sodium, Native } {
     let match_window = o.match_window
     let greeted = false
+    let decodes = Native.view_codecs().to_u32()
+    let patience: u64 = 3_000_000_000
+    let asked_at: u64 = 0
+    let shown: u64 = 0
     let start_at: u64 = if match_window { now_ns() + 150_000_000 } else { now_ns() }
     let events = Vec.filled<ViewEvent>(64, ViewEvent {})
     try {
@@ -302,6 +320,15 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
                 put_config(mut b, cfg)
                 tell(s, fd, MSG_START, b)?
                 start_at = 0
+                asked_at = now_ns()
+                shown = s.frames.load(.Relaxed)
+            }
+            if asked_at != 0 && start_at == 0 {
+                if s.frames.load(.Relaxed) != shown { asked_at = 0 } else if since(now_ns(), asked_at) > patience {
+                    let next = next_codecs(decodes, cfg.codecs)
+                    asked_at = 0
+                    if next != cfg.codecs { cfg.codecs = next; start_at = now_ns(); patience *= 2 }
+                }
             }
             let n = Native.view_poll(window, if start_at != 0 { 10 } else { bar_wait(bar) }, mut events.items.slice_mut(0, 64))
             if n < 0 { return true }

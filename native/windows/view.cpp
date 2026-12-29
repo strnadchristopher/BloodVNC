@@ -859,7 +859,11 @@ int32_t open_decoder(View *v, const bv_frame *f) {
 
 // ---- ABI -----------------------------------------------------------------------------------------
 
-extern "C" int32_t bv_view_codecs(void) { return bvw_decoder_codecs(); }
+// Microsoft's HEVC decoder can hold pictures back (10 of them, measured), so a still screen would miss its last change.
+extern "C" int32_t bv_view_codecs(void) {
+  int32_t m = bvw_decoder_codecs();
+  return m & BV_CODEC_H264 ? m | BV_CODEC_H264_FIRST : m;
+}
 
 extern "C" int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title, size_t title_len, uint64_t *out) {
   if (!cfg || !out) return bvw_fail(BV_E_INVALID, "missing view settings");

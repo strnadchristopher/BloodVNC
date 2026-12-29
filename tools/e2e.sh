@@ -27,6 +27,13 @@ expect "paired device sees the session list" "monitors" viewer list 127.0.0.1
 BV_STUB_FRAMES=240 LIMIT=8 expect "video flows over UDP" "udp" viewer view 127.0.0.1 --stats
 BV_STUB_FRAMES=240 LIMIT=8 viewer view 127.0.0.1 --stats
 expect "a second session works after the first" "monitors" viewer list 127.0.0.1
+# This viewer would rather have H.264. A host that only makes HEVC must still show its screen.
+: >"$dir/host.log"
+BV_STUB_DECODES=259 BV_STUB_FRAMES=60 LIMIT=8 expect "a viewer that prefers H.264 gets it" "udp" viewer view 127.0.0.1 --stats
+if [[ $(grep -o "codecs .*" "$dir/host.log" | sort -u) == "codecs 1" ]]; then echo "ok    and asks for nothing else"; else echo "FAIL  codecs asked for"; cat "$dir/host.log"; failed=1; fi
+stop; export BV_STUB_ENCODES=2; start; unset BV_STUB_ENCODES
+BV_STUB_DECODES=259 BV_STUB_FRAMES=60 LIMIT=12 expect "a host with only HEVC still shows its screen" "udp" viewer view 127.0.0.1 --stats
+stop; start
 # The same through a bad network: 5% loss and 20 ms each way, then no UDP at all.
 python3 -I tools/lossy.py $((port + 1)) "$port" 5 20 >"$dir/net.log" & net=$!
 sleep 1; direct=$port; port=$((port + 1))

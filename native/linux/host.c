@@ -70,14 +70,14 @@ API int32_t bv_host_open(void) {
   int32_t r = bv_set_error(BV_E_UNSUPPORTED, "no graphical session found");
   for (int i = 0; i < 5; i++) {
     if (!all[i].open || (want ? strcmp(want, all[i].name) != 0 : !ok[i])) continue;
-    if ((r = all[i].open()) >= 0) { cur = &all[i]; return r; }
+    if ((r = all[i].open()) >= 0) { cur = &all[i]; if (wl && cur->open != bv_login_host_open) bv_x_open(!strcmp(cur->name, "hyprland")); return r; }
   }
   return r;
 }
 #define NEED if (!cur) return bv_set_error(BV_E_INVALID, "the host isn't open")
 /* Named here, not in sign.c, so the weak fallback in common/runtime.c can never win over it. */
 API int32_t bv_host_sign(uint32_t w, uint32_t h, const uint8_t *bgra, size_t len) { return bv_linux_sign(w, h, bgra, len); }
-API void bv_host_close(void) { bv_linux_sign(0, 0, NULL, 0); if (cur) cur->close(); cur = NULL; }
+API void bv_host_close(void) { bv_linux_sign(0, 0, NULL, 0); bv_x_close(); if (cur) cur->close(); cur = NULL; }
 API int32_t bv_host_sessions(uint8_t *b, size_t c) { NEED; return cur->sessions(b, c); }
 API int32_t bv_host_sessions_wait(uint32_t t) { NEED; return cur->sessions_wait(t); }
 API int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) { NEED; return cur->start(c, s); }
@@ -88,4 +88,4 @@ API int32_t bv_host_stream_stop(uint64_t s) { NEED; return cur->stop(s); }
 API int32_t bv_host_cursor(uint64_t s, uint32_t t, uint64_t k, bv_cursor *i, uint8_t *b, size_t c) { NEED; return cur->cursor(s, t, k, i, b, c); }
 API int32_t bv_host_input(uint64_t s, const bv_input *e, size_t n) { NEED; return cur->input(s, e, n); }
 API int32_t bv_host_features(uint64_t s) { return cur ? cur->features(s) : 0; }
-API int32_t bv_host_presence(const uint8_t *w, size_t n) { NEED; return cur->presence(w, n); }
+API int32_t bv_host_presence(const uint8_t *w, size_t n) { NEED; int32_t r = cur->presence(w, n); bv_x_watched(n > 0); return r; }

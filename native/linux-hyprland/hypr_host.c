@@ -827,6 +827,15 @@ int32_t bv_hypr_host_presence(const uint8_t *who, size_t len) {
   return 0;
 }
 
+/* For ../linux/xserver.c. Reading its settings again makes Hyprland start an X server it should have and hasn't. */
+int bv_hypr_x_start(void) {
+  char *o = ctl("getoption xwayland:enabled"); if (!o) return -1;
+  int off = strstr(o, "int: 0") || strstr(o, "bool: false"), on = strstr(o, "int: 1") || strstr(o, "bool: true"); free(o);
+  if (off || !on) return off ? 0 : -1;
+  o = ctl("reload"); int ok = o && !strncmp(o, "ok", 2); free(o); return ok ? 1 : -1;
+}
+void bv_hypr_notice(const char *text) { free(ctl("notify 0 12000 0 %s", text)); }
+
 /* ---- Open and close -------------------------------------------------------------------------------------- */
 int32_t bv_hypr_host_open(void) {
   const char *rt = getenv("XDG_RUNTIME_DIR"), *sig = getenv("HYPRLAND_INSTANCE_SIGNATURE"); char n[64];

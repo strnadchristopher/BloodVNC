@@ -121,7 +121,7 @@ static state look(int *wrong) {
   snprintf(real, sizeof real, DIR_X "/X%d", n); snprintf(spare, sizeof spare, DIR_X "/X%d_", n); snprintf(lock, sizeof lock, "/tmp/.X%d-lock", n);
   int l = listener(real), have = lstat(real, &st) == 0, whole = l == comp && have && S_ISSOCK(st.st_mode);
   if (l > 0 && l != comp) { *wrong = 0; return ST_TAKEN; }
-  /* Hyprland starts its server at once and keeps listening after that crashed, so programs would wait forever.
+  /* Hyprland starts its server at once, so if it listens and has none, programs would wait forever.
    * Others start theirs when the first program connects: there, no server yet is fine. */
   int server = hypr ? server_of(comp) : 0;
   if (hypr && !server) { ++*wrong; return ST_LOST; }

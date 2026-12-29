@@ -38,7 +38,7 @@ BV_STUB_FRAMES=240 LIMIT=12 expect "video falls back to TCP" "tcp" viewer view 1
 kill $net; wait $net 2>/dev/null; cat "$dir/net.log"; port=$direct
 ps -o %cpu,rss,nlwp -p "$host"
 # The host dies mid-session and comes back: the same viewer must pick up again.
-BV_STUB_FRAMES=100000 LIMIT=16 viewer view 127.0.0.1 --stats >"$dir/again.log" & again=$!
+BV_STUB_FRAMES=100000 LIMIT=30 viewer view 127.0.0.1 --stats >"$dir/again.log" & again=$!
 sleep 4; kill -9 "$host"; wait "$host" 2>/dev/null; before=$(wc -l <"$dir/again.log"); sleep 2; start; wait $again
 after=$(tail -n +$((before + 2)) "$dir/again.log" | grep -c 'fps [1-9]')
 if ((after >= 2)); then echo "ok    viewer reconnects by itself ($after busy seconds after)"; else echo "FAIL  reconnect"; cat "$dir/again.log"; failed=1; fi

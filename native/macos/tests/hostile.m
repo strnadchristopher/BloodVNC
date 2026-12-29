@@ -3,6 +3,7 @@
 // Each FILE: 1 byte codec (odd = HEVC), then [2 bytes little-endian length][packet] repeated.
 //   -s  Apple's software decoder instead of the hardware one
 //   -m  keep changing the files at random for this long; otherwise each is played once, unchanged
+//   -o  with SEED and -m: write the first changed input to this file and stop, to keep one that went wrong
 //   -w -h  the size in the frame header; without them the test uses the coded size each stream claims
 // Prints the file and seed before each input when HOSTILE_LOG is set, so the last line names the culprit after a crash.
 #import <VideoToolbox/VideoToolbox.h>
@@ -72,9 +73,11 @@ static void play(NSData *in, uint32_t w, uint32_t h) {
 
 int main(int argc, char **argv) {
     int o, secs = 0;
+    const char *save = NULL;
     uint32_t w = 0, h = 0;
-    while ((o = getopt(argc, argv, "sm:w:h:")) != -1)
+    while ((o = getopt(argc, argv, "sm:w:h:o:")) != -1)
         if (o == 's') software = true;
+        else if (o == 'o') save = optarg;
         else if (o == 'm') secs = atoi(optarg);
         else if (o == 'w') w = (uint32_t)atoi(optarg);
         else if (o == 'h') h = (uint32_t)atoi(optarg);
@@ -102,10 +105,11 @@ int main(int argc, char **argv) {
                 default: { uint32_t c = MIN(1 + rnd(32), n - at), from = rnd(n - c + 1); memmove(b + at, b + from, c); }
             }
         }
+        if (save) return ![m writeToFile:@(save) atomically:NO];
         play(m, w, h);
         top = MAX(top, footprint());
     }
-    printf("%llu inputs, %llu packets: %llu shown (%llu by hardware), %llu refused, %llu damaged; slowest %.0f ms, memory peak %.0f MB, first seed %llu\n",
-           runs, packets, shown, hw, refused, damaged, slowest / 1e6, top, seed);
+    printf("%llu inputs, %llu packets: %llu shown (%llu by hardware), %llu refused, %llu damaged, %d stuck; slowest %.0f ms, memory peak %.0f MB, first seed %llu\n",
+           runs, packets, shown, hw, refused, damaged, g_stuck, slowest / 1e6, top, seed);
     return 0;
 }

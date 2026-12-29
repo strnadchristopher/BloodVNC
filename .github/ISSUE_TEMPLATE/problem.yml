@@ -1,0 +1,44 @@
+name: Something doesn't work
+description: A crash, a wrong picture, input that doesn't arrive, or anything else that went wrong
+body:
+  - type: markdown
+    attributes:
+      value: "Issues are public. Please leave out pairing codes, `device.key` files, real addresses and private things on your screen. Report security problems [privately](https://github.com/strnadchristopher/BloodVNC/security/advisories/new)."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Say how to make it happen again, if you can.
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: BloodVNC version on both computers
+      description: Run `bloodvnc` by itself; the first line shows it. On Windows it is also in the file's properties, under Details.
+      placeholder: 0.0.13 on both
+    validations: { required: true }
+  - type: input
+    id: viewer
+    attributes:
+      label: The computer in front of you
+      description: System, desktop and graphics card
+      placeholder: Windows 11, Radeon RX 7800
+    validations: { required: true }
+  - type: input
+    id: host
+    attributes:
+      label: The computer you connect to
+      description: System, desktop and graphics card
+      placeholder: Arch, Hyprland 0.50, GeForce RTX 4070
+    validations: { required: true }
+  - type: input
+    id: network
+    attributes:
+      label: How are they connected?
+      placeholder: Cable, Wi-Fi or Tailscale
+  - type: textarea
+    id: stats
+    attributes:
+      label: A few lines of output
+      description: For a slow or wrong picture, run `bloodvnc view ADDRESS --stats` and paste some lines.
+      render: text

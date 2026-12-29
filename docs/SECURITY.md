@@ -1,3 +1,11 @@
+# Security
+
+## Report a problem
+
+Please report a security problem privately, not in a public issue: [open a private report](https://github.com/strnadchristopher/BloodVNC/security/advisories/new). Say which version and system you used and how to repeat it. Leave out pairing codes, `device.key` files and screenshots of private things.
+
+Only the newest release gets fixes. This is a one-person project, so there is no promised reply time and no reward.
+
 # Security design
 
 This describes the intended design. It has had no independent review. The primitives come from [libsodium](https://doc.libsodium.org) 1.0.23. The protocol code that combines them is ours.
@@ -23,6 +31,7 @@ Later connections need only the device keys. A changed host key is an error, nev
 - At most 16 connections that have not signed in. Each has 5 seconds to speak and 20 in total. When all 16 places are taken, the oldest from the busiest address makes way.
 - Anyone who can reach the port can use up an open pairing code with a wrong guess. They learn nothing, and you make a new code.
 - Every length is checked before memory is reserved.
+- Times, positions, movement and sizes from the other side are cut to a sensible range before anything calculates with them.
 
 ## Exposure
 
@@ -30,7 +39,15 @@ By default the host accepts peers only from loopback, private and link-local ran
 
 ## On the host
 
-- A visible sign while anyone is connected.
+- A sign that someone is connected. It depends on the system:
+
+  | Shared computer | What it shows |
+  |---|---|
+  | Windows, Sway, labwc, X11 | A sign on screen for as long as someone is connected |
+  | Hyprland | A notice for six seconds when someone connects, then nothing |
+  | GNOME, KDE | Nothing of ours. We rely on the desktop's own sharing sign, which we haven't checked |
+
+  Where there is a tray and the app is running, its icon also changes while someone is connected.
 - Device keys are stored in a folder only the user can read.
 - Typed keys, clipboard contents, credentials and screen contents are never logged or stored.
 - The login screen, where supported, is the system's own. Credentials pass through as key presses.

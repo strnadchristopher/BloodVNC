@@ -1,0 +1,12 @@
+name: Idea
+description: Something BloodVNC should do, or do differently
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do, and what stops you now?
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: System and desktop on both computers

@@ -60,3 +60,17 @@ test "a driver that can't draw is told apart from harmless remarks" {
     assert cannot_draw("ui wgpu error (2): Validation Error")
     assert !cannot_draw("libEGL warning: something")
 }
+
+test "a monitor with impossible numbers still gives a map that can be drawn" {
+    let text = "{\"monitors\":[{\"id\":1,\"x\":-1e300,\"y\":1e300,\"width\":1e300,\"height\":-5},{\"id\":2,\"x\":0,\"y\":0,\"width\":1920,\"height\":1080}]}"
+    let got = try { sessions(std.bytes.of_str(text))? } catch { _ => { assert false; return } }
+    match got {
+        .Sessions { monitors, .. } => {
+            assert monitors[0].x == -1000000.0 && monitors[0].width == 1000000.0 && monitors[0].height == 0.0
+            assert monitors[1].width == 1920.0
+            let f = bloodvnc.ui.fit(monitors, 800.0, 400.0)
+            assert f.w > 0.0 && f.w <= 801.0 && f.h > 0.0 && f.h <= 401.0
+        }
+        _ => assert false
+    }
+}

@@ -475,7 +475,8 @@ priv fn view_control(s: Seen, report: Report, fd: std.os.Fd, window: u64, move r
                 let theirs = r.u64_le() ?? 0
                 let now = now_ns()
                 if now < sent { continue }
-                let rtt = now - sent + 1
+                // The host sends our own time back, so it may be any earlier one.
+                let rtt = std.num.min(now - sent + 1, AGE_MAX)
                 s.reply.store(rtt, .Relaxed)
                 report.control.with { mut t => tally_add(mut t, rtt) }
                 let best = s.rtt.load(.Relaxed)

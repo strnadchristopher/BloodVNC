@@ -1,14 +1,111 @@
-# BloodVNC
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/header-dark.svg">
+  <img src="docs/brand/header-light.svg" alt="BloodVNC" width="480">
+</picture>
 
-A remote desktop for Windows, macOS and Linux, including Wayland. One app is both ends. No account: enter an address, pair once, connect.
+Open your other computer's screen in a window and use it from here. BloodVNC connects straight to it over your own network or Tailscale, with no account and no server in between.
 
-**Status: early development.** There is no release yet, and nothing here is ready to rely on. Releases will list what works on which platform.
+**BloodVNC is not affiliated with RealVNC and doesn't speak the VNC protocol (RFB).** It won't work with VNC clients or servers. You need BloodVNC on both computers.
 
-Written in [Blood](https://github.com/anomalyco/blood), with a thin native library per platform for capture, codecs, windows and input.
+> **BloodVNC is experimental.** Use it only on a private network or Tailscale, between computers you trust. Its security has had no independent audit. While you're connected, text you copy on either computer is shared with the other.
 
-- [How it's built](docs/ARCHITECTURE.md)
-- [Security design](docs/SECURITY.md)
+## What it does
 
-Neither the protocol nor the code has had an independent security review.
+- **On Hyprland, opens a single workspace,** even one no monitor is showing.
+- **Uses the GPU** to encode and decode video where it can, and the CPU where it can't.
+- **Keeps the picture current.** On a slow network it makes pictures smaller instead of falling behind.
+- **Shares the keyboard, mouse and clipboard text,** and reconnects by itself after a dropped connection.
+- **Goes full screen, or captures the mouse,** from a small bar at the top of the picture. Ctrl+Alt+Shift+Z captures the mouse and lets it go again.
+- **Pairs once,** with an 8-digit code that lasts two minutes. If the other computer's key ever changes, it refuses to connect.
 
-MIT licence.
+It doesn't carry sound, copy files or connect through a relay.
+
+## What works where
+
+| | View from it | Share it |
+|---|---|---|
+| **Linux, GNOME 48** | Yes. GNOME asks once about shortcuts | Yes. Someone must allow it at that computer the first time |
+| **Linux, KDE** | Not tested | Yes. Someone must allow it at that computer the first time |
+| **Linux, Hyprland** | Not tested | Yes, no permission prompt |
+| **Linux, Sway and labwc** | Yes | Yes, no permission prompt |
+| **Linux, X11** | Yes | Yes |
+| **Windows 11** | Yes, tested in a virtual machine | Tested in a virtual machine only |
+| **macOS** | Not in this release | Not in this release |
+
+Good to know:
+
+- **GNOME:** also switch on "Allow Remote Interaction" in the prompt. Characters your keyboard layout has no key for won't type.
+- **KDE:** nobody has clicked through KDE's own permission prompt with BloodVNC yet. We granted it by command in our test.
+- **Graphics cards:** tested on AMD, on Linux. **Intel, NVIDIA and any graphics card on Windows are not tested.** Without a usable GPU, the CPU does the video work.
+- **Tray icon on Linux:** only tested with Waybar. GNOME needs an extension to show one.
+- **Games:** mouse look works in the one game we tried, Luanti, viewed from Linux and from Windows 11 in a virtual machine. Both ends were on one computer each time. Other games, Alt+Tab in a game and playing over a network are not tested.
+- **Knowing someone is connected:** Sway, labwc and X11 show a sign at the top of the screen. Hyprland shows a notice for six seconds when someone connects, and nothing after that unless you have a tray.
+
+## Try it
+
+Get the files from [Releases](https://github.com/strnadchristopher/BloodVNC/releases).
+
+- **Windows:** unzip, keep the files together and open `bloodvnc-window.exe`. See the Windows warning below.
+- **Linux:** install the `.deb` or Arch package, or unpack the `.tar.gz` and run `./install.sh`, which needs no sudo. You need a 64-bit Intel or AMD processor and glibc 2.35 or newer: Ubuntu 22.04, Mint 21, Debian 12, or anything later. Ubuntu 20.04, Debian 11, and RHEL, Alma and Rocky 9 are too old.
+
+**The Windows warning.** The programs aren't signed, so SmartScreen says "Windows protected your PC" and "Unknown publisher". That means Windows can't tell who made the file. Only continue if you downloaded it from this repository and its checksum matches `SHA256SUMS` on the release page. In PowerShell, `Get-FileHash FILE.zip` prints the checksum. Then choose **More info**, **Run anyway**. On a work computer, ask IT first.
+
+**1. On the computer you want to see:**
+
+```sh
+bloodvnc host    # share this computer; leave it running
+bloodvnc code    # in a second terminal: make a pairing code
+```
+
+**2. On the computer in front of you,** open the BloodVNC window, type the other computer's address, then the code. Or use a terminal:
+
+```sh
+bloodvnc pair ADDRESS CODE
+bloodvnc list ADDRESS                  # its monitors and workspaces
+bloodvnc view ADDRESS --monitor 0
+bloodvnc view ADDRESS --workspace 5    # Hyprland
+```
+
+If there's no answer, allow port 47820, TCP and UDP, through the firewall on the shared computer. Without UDP it uses TCP. BloodVNC refuses connections from public internet addresses.
+
+## How fast is it?
+
+**These results are from version 0.0.5, an earlier test build, not the current release.** They leave out the network, your monitor and input delay. Both ends ran on one laptop: Ryzen 5 7520U, built-in Radeon graphics, 1920x1080, Linux with Sway.
+
+| On screen | Pictures a second | Capture to viewer window, average | Slowest picture | CPU, sharing / viewing |
+|---|---|---|---|---|
+| Scrolling text | 57 | 9.5 ms | 33 ms | 4.4% / 6.9% of one core |
+| Full-screen 60 fps video | 60 | 11.7 ms | 65 ms | 7.3% / 9.2% of one core |
+| Nothing moving (Sway) | 0 | | | 0.2% / 0.3% of one core |
+
+Each row is the median of five 30-second runs, after 5 seconds to settle. "Slowest picture" is the worst in all five. To measure your own connection, add `--stats` to `bloodvnc view`.
+
+## Security
+
+BloodVNC is experimental and has had no independent audit. Don't open its port to the internet.
+
+The clipboard is shared both ways while you're connected: text only, up to 1 MB. It's meant to skip text that a password manager marks as secret, but not every program marks it.
+
+To see or remove the devices that may connect to a computer, open **Paired devices** in the app, or run `bloodvnc devices` and `bloodvnc remove-device ID`. Removing a device also ends its session.
+
+Connections are encrypted and tied to the two computers' keys. The handshake is Noise XX, the cryptography comes from libsodium, and the code joining them is ours. [Read the design and its limits](docs/SECURITY.md).
+
+## How it's built
+
+The protocol, sessions, security logic and app are written in [Blood](https://github.com/anomalyco/blood). Capture, video, windows and input use a native library for each system. [Architecture](docs/ARCHITECTURE.md)
+
+To build the Linux packages you need Docker and Blood 0.0.25 in `~/.local/blood-0.0.25`:
+
+```sh
+native/linux/pkg/package.sh    # writes build/dist
+```
+
+For Windows, tests and releases, see [Building](docs/BUILDING.md).
+
+## Help
+
+[Open an issue](https://github.com/strnadchristopher/BloodVNC/issues) with your system, desktop, graphics card and a few lines of `--stats`. Results from NVIDIA and Intel graphics and real Windows hosts would help most.
+
+If BloodVNC is useful to you, you can [support it on Ko-fi](https://ko-fi.com/strnadchristopher).
+
+[MIT licence](LICENSE)

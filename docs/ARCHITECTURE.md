@@ -30,7 +30,7 @@ The app window starts `view` as a separate process, so a decoder fault can't tak
 
 ## Native library
 
-`native/<platform>/build.sh` (`build.ps1` on Windows) writes `build/native/libbvnative.a` (`bvnative.lib` on Windows) from the repo root. Rules are at the top of the header. Extra system libraries go in the platform's `Link` in `src/core/package.blood`: ask Core. Prefer loading them at run time.
+`native/<platform>/build.sh` writes `build/native/libbvnative.a` (`bvnative.lib` on Windows) from the repo root. Rules are at the top of the header. Extra system libraries go in the platform's `Link` in `src/core/package.blood`: ask Core. Prefer loading them at run time.
 
 On Linux one library covers everything: `native/linux/build.sh` builds the common parts and includes `native/linux-hyprland`. `bv_host_*` is a dispatcher in `native/linux` that picks Hyprland, another Wayland compositor or X11 at run time. Each backend exports the same functions with a prefix: `bv_hypr_host_*`, `bv_x11_host_*`, `bv_portal_host_*`. The shared encoder and decoder live in `native/linux/codec`, with their own header `bv_codec.h`; Blood never sees it.
 
@@ -75,12 +75,4 @@ See `docs/SECURITY.md`. In short: Noise XX over libsodium primitives, one-time p
 
 ## Building
 
-```sh
-tools/toolchain.sh          # Blood 0.0.25 into ~/.local/blood-0.0.25, checksum-checked
-tools/deps.sh               # libsodium static library into build/deps
-native/linux/build.sh       # or native/stub/build.sh
-tools/build.sh              # build/bin/bloodvnc
-tools/test.sh
-```
-
-Needs Clang 19 or newer. Windows: `tools\build.ps1`, with LLVM and the MSVC build tools.
+See [BUILDING.md](BUILDING.md).

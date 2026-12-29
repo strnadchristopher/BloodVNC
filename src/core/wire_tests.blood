@@ -281,3 +281,44 @@ test "a picture larger than 8K is refused" {
         assert (get_frame(b) is .Some(_)) == fine
     }
 }
+
+test "extreme numbers from the other side come out small enough to calculate with" {
+    let low: i32 = -2147483648
+    let high: i32 = 2147483647
+    for kind in 1u32..8 {
+        let b = std.bytes.Bytes.new()
+        let c = std.bytes.Bytes.new()
+        for n in [low, high] {
+            put_input(mut b, Input { kind, x: n, y: n })
+            put_input_flags(mut c, Input { kind, x: n, y: n })
+        }
+        for got in [get_inputs(b), get_inputs_flags(c)] {
+            assert got.len() == 2
+            let sum = got[0].x.to_i64() + got[1].x.to_i64() + got[0].y.to_i64() + got[1].y.to_i64()
+            assert sum == 0 && got[1].x > 0 && got[1].x <= 1 << 30
+        }
+    }
+    let one = std.bytes.Bytes.new()
+    put_input(mut one, Input { kind: 3, x: -240, y: 120 })
+    put_input(mut one, Input { kind: 7, x: 5 << 16, y: -(3 << 16) })
+    let same = get_inputs(one)
+    assert same[0].x == -240 && same[0].y == 120 && same[1].x == 5 << 16 && same[1].y == -(3 << 16)
+
+    let p = std.bytes.Bytes.new()
+    put_cursor(mut p, Cursor { x: low, y: high, hot_x: 0xffffffff, hot_y: 0xffffffff }, b"")
+    let at = get_cursor(p) ?? Cursor {}
+    assert at.x == -(1 << 20) && at.y == 1 << 20 && at.hot_x == 512 && at.hot_y == 512
+
+    let s = std.bytes.Bytes.new()
+    put_config(mut s, StreamConfig { bitrate_kbps: 0xffffffff })
+    let cfg = get_config(s) ?? StreamConfig {}
+    assert cfg.bitrate_kbps == KBPS_MAX
+}
+
+test "a repair wait stays calculable for the longest round trip a host can fake" {
+    let a = assembler()
+    deliver(mut a, 1, 1, picture(1, 0, 10), 1)
+    assert !accept_piece(mut a, fragment(1, 2, 0, picture(2, 1, FRAG_DATA * 2)), 2)
+    let r = find_gaps(mut a, 1_000_000_000, 3_600_000_000_000)
+    assert !r.hopeless
+}

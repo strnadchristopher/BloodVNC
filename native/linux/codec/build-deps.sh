@@ -5,7 +5,12 @@
 set -euo pipefail
 prefix=$(realpath -m "${1:?usage: build-deps.sh PREFIX [JOBS]}"); jobs=${2:-$(nproc)}
 FFMPEG=9.1 OPENH264=2.7.0 NVHDR=n13.0.19.1 SDL=3.4.22
-here=$(cd "$(dirname "$0")" && pwd); src=$prefix/src; mkdir -p "$src"
+here=$(cd "$(dirname "$0")" && pwd); src=$prefix/src
+# Rebuilding empties lib and include, so never do that to a folder this script didn't make.
+if [ -e "$prefix/lib" ] || [ -e "$prefix/include" ]; then
+  [ -f "$prefix/recipe" ] || [ -f "$src/ffmpeg.tar.xz" ] || { echo "$prefix has libraries this script didn't build. Give it an empty folder." >&2; exit 1; }
+fi
+mkdir -p "$src"
 recipe=$(cat "$here/build-deps.sh" "$here/deps.sha256" | sha256sum | cut -d' ' -f1)
 [ "$(cat "$prefix/recipe" 2>/dev/null)" != "$recipe" ] || exit 0
 cd "$src"; rm -rf ffmpeg openh264 nvhdr sdl sdl-build "$prefix"/{lib,include,recipe}

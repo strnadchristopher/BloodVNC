@@ -75,19 +75,21 @@ static bool av1_works() {
 }
 void bvw_av1_failed() { InterlockedExchange(&g_av1, 0); }
 
-// The viewer asks on every pass of its loop. Windows is asked about H.264 and HEVC once: it's slow, and a lookup that
-// fails for a moment must not change the format in the middle of a session.
+// The viewer asks on every pass of its loop. Windows is asked about H.264 and HEVC until it finds H.264, then never
+// again: it's slow, and a lookup that fails for a moment must not change the format in the middle of a session.
 static volatile LONG g_others = -1;
 int32_t bvw_decoder_codecs() {
-  if (g_others < 0) {
+  LONG others = g_others;
+  if (others < 0) {
     LONG found = 0;
     for (uint32_t c : {BV_CODEC_H264, BV_CODEC_HEVC}) {
       Com<IMFTransform> t;
       if (SUCCEEDED(find_decoder(c, t.out()))) found |= (LONG)c;
     }
-    InterlockedCompareExchange(&g_others, found, -1);
+    if (found & BV_CODEC_H264) InterlockedCompareExchange(&g_others, found, -1); // every host needs it, so ask again without it
+    others = found;
   }
-  int32_t mask = g_others;
+  int32_t mask = others;
   if (g_av1 < 0) { LONG ok = av1_works(); InterlockedCompareExchange(&g_av1, ok, -1); }
   if (g_av1 > 0) mask |= BV_CODEC_AV1;
   return mask;

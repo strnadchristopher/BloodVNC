@@ -2,7 +2,8 @@
  * FFmpeg with libaom, which releases don't have.
  *   cc -std=gnu11 -DBVC_TEST_AV1 av1_test.c bv_codec.c $(pkg-config --cflags --libs libavcodec libavutil libswscale libva libva-drm libdrm) -lm
  *   ./a.out [W H]
- * Add -DBVC_TEST_NO_DAMAGE on a computer somebody is using: damaged pictures could upset the GPU that draws their desktop. */
+ * -DBVC_TEST_DAMAGE adds damaged pictures. They could hang the GPU, so never on one that draws somebody's desktop unless
+ * its owner agreed. */
 #include "bv_codec.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,7 +81,7 @@ int main(int c, char **v) {
         draw(px, W, H, i + 1); bvc_enc_pixels(e, (uint8_t *)px, W * 4, W, H, NULL, 0, 103, 0, &p);
         ok("only a key frame gets in after it, and honest pictures show again", still == -1 && key && bvc_dec_packet(d, p.data, p.size, 103, &f) == 1 && off(d, px, W, H) < 6);
     }
-#ifdef BVC_TEST_NO_DAMAGE
+#ifndef BVC_TEST_DAMAGE
     printf("      damaged pictures: left out of this build\n");
 #else
     /* Damage anywhere must not crash, hang or change the size. */

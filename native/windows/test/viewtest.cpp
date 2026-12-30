@@ -77,7 +77,7 @@ int main(int c, char **v) {
   int32_t mask = bv_view_codecs(), changed = 0;
   t0 = bvw_now_ns();
   for (int i = 0; i < 200; i++) changed += bv_view_codecs() != mask;
-  printf("codecs asked 200 times: %.3f us each, changed %d\n", (bvw_now_ns() - t0) / 2e5, changed);
+  printf("codecs now %d, asked 200 times: %.3f us each, changed %d\n", mask, (bvw_now_ns() - t0) / 2e5, changed);
   static uint8_t bar[240 * 40 * 4];
   for (int i = 0; i < 240 * 40; i++) { bar[i * 4] = bar[i * 4 + 1] = bar[i * 4 + 2] = 20; bar[i * 4 + 3] = 200; }
   bv_view_overlay(a.view, 40, 0, 240, 40, bar, sizeof bar);

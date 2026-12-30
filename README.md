@@ -1,7 +1,13 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/header-dark.svg">
-  <img src="docs/brand/header-light.svg" alt="BloodVNC" width="480">
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/header-dark.svg">
+    <img src="docs/brand/header-light.svg" alt="BloodVNC" width="480">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://ko-fi.com/strnadchristopher">Support BloodVNC on Ko-fi</a>
+</p>
 
 Open your other computer's screen in a window and use it from here. BloodVNC connects straight to it over your own network or Tailscale, with no account and no server in between.
 
@@ -106,7 +112,5 @@ For Windows, tests and releases, see [Building](docs/BUILDING.md).
 ## Help
 
 [Open an issue](https://github.com/strnadchristopher/BloodVNC/issues) with your system, desktop, graphics card and a few lines of `--stats`. Results from NVIDIA and Intel graphics and real Windows hosts would help most.
-
-If BloodVNC is useful to you, you can [support it on Ko-fi](https://ko-fi.com/strnadchristopher).
 
 [MIT licence](LICENSE)

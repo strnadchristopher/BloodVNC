@@ -544,11 +544,17 @@ static BOOL av1_works(void) {
     return ok;
 }
 
+// The viewer asks on every pass of its loop. Only AV1 may change while it runs.
 int32_t bv_view_codecs(void) {
-    int32_t m = 0;
+    static _Atomic int others = -1;
+    if (others < 0) {
+        int found = 0, unknown = -1;
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) found |= BV_CODEC_HEVC;
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) found |= BV_CODEC_H264;
+        atomic_compare_exchange_strong(&others, &unknown, found ? found : BV_CODEC_H264);
+    }
+    int32_t m = others;
     if (g_av1 < 0) { int ok = av1_works(), unknown = -1; atomic_compare_exchange_strong(&g_av1, &unknown, ok); }
     if (g_av1 > 0) m |= BV_CODEC_AV1;
-    if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) m |= BV_CODEC_HEVC;
-    if (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) m |= BV_CODEC_H264;
-    return m & (BV_CODEC_HEVC | BV_CODEC_H264) ? m : m | BV_CODEC_H264;
+    return m;
 }

@@ -1,7 +1,8 @@
 /* AV1 on a real GPU decoder, with streams made on the CPU, since few GPUs can make them. For tests only: it needs an
  * FFmpeg with libaom, which releases don't have.
  *   cc -std=gnu11 -DBVC_TEST_AV1 av1_test.c bv_codec.c $(pkg-config --cflags --libs libavcodec libavutil libswscale libva libva-drm libdrm) -lm
- *   ./a.out [W H] */
+ *   ./a.out [W H]
+ * Add -DBVC_TEST_NO_DAMAGE on a computer somebody is using: damaged pictures could upset the GPU that draws their desktop. */
 #include "bv_codec.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,6 +80,9 @@ int main(int c, char **v) {
         draw(px, W, H, i + 1); bvc_enc_pixels(e, (uint8_t *)px, W * 4, W, H, NULL, 0, 103, 0, &p);
         ok("only a key frame gets in after it, and honest pictures show again", still == -1 && key && bvc_dec_packet(d, p.data, p.size, 103, &f) == 1 && off(d, px, W, H) < 6);
     }
+#ifdef BVC_TEST_NO_DAMAGE
+    printf("      damaged pictures: left out of this build\n");
+#else
     /* Damage anywhere must not crash, hang or change the size. */
     unsigned r = 7; int wrong = 0, refused = 0; uint8_t *bad = malloc(8 << 20);
     for (int i = 0; i < 300; i++) {
@@ -91,6 +95,7 @@ int main(int c, char **v) {
     draw(px, W, H, 5); bvc_enc_pixels(e, (uint8_t *)px, W * 4, W, H, NULL, 0, 999, 1, &p);
     int back = bvc_dec_packet(d, p.data, p.size, 999, &f); double o = back == 1 ? off(d, px, W, H) : 999;
     printf("      after damage: %d, error %.2f\n", back, o); ok("an honest key frame decodes after all that", back == 1 && o < 6);
+#endif
     bvc_enc_close(e); bvc_dec_close(d);
 
     /* AV1 breaks in the middle: the very same picture goes out in the next format. */

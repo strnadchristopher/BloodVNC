@@ -73,6 +73,11 @@ int main(int c, char **v) {
   int32_t r = bv_view_open(&cfg, (const uint8_t *)"View test", 9, &a.view);
   if (r < 0) { uint8_t m[256]; int k = bv_last_error(m, 256); printf("open %d %.*s\n", r, k, m); return 1; }
   printf("open ms %.1f\n", (bvw_now_ns() - t0) / 1e6);
+  // The viewer asks this on every pass of its loop, so it must be quick and never change by itself.
+  int32_t mask = bv_view_codecs(), changed = 0;
+  t0 = bvw_now_ns();
+  for (int i = 0; i < 200; i++) changed += bv_view_codecs() != mask;
+  printf("codecs asked 200 times: %.3f us each, changed %d\n", (bvw_now_ns() - t0) / 2e5, changed);
   static uint8_t bar[240 * 40 * 4];
   for (int i = 0; i < 240 * 40; i++) { bar[i * 4] = bar[i * 4 + 1] = bar[i * 4 + 2] = 20; bar[i * 4 + 3] = 200; }
   bv_view_overlay(a.view, 40, 0, 240, 40, bar, sizeof bar);

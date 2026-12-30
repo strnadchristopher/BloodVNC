@@ -53,6 +53,10 @@ Get the files from [Releases](https://github.com/strnadchristopher/BloodVNC/rele
 
 - **Windows:** unzip, keep the files together and open `bloodvnc-window.exe`. See the Windows warning below.
 - **Linux:** install the `.deb` or Arch package, or unpack the `.tar.gz` and run `./install.sh`, which needs no sudo. You need a 64-bit Intel or AMD processor and glibc 2.35 or newer: Ubuntu 22.04, Mint 21, Debian 12, or anything later. For a Raspberry Pi or another 64-bit ARM computer, see below. Ubuntu 20.04, Debian 11, and RHEL, Alma and Rocky 9 are too old.
+  - **Debian, Ubuntu, Mint:** in the folder you downloaded to, run `sudo apt install ./bloodvnc_*_amd64.deb`.
+  - **Arch:** run `sudo pacman -U ./bloodvnc-*-x86_64.pkg.tar.zst`. If pacman asks which `vulkan-driver` to install, pick the one for your graphics card. The default is NVIDIA's, a large download.
+  - **`.tar.gz`:** if the installer says `~/.local/bin` isn't on your PATH, use the full path it prints, or sign out and in again. The app window also needs a Vulkan driver, which this archive doesn't install: `mesa-vulkan-drivers` on Debian and Ubuntu.
+  - **To check a download,** put `SHA256SUMS` in the same folder and run `sha256sum -c --ignore-missing SHA256SUMS`. It should say OK.
 - **Raspberry Pi and other 64-bit ARM Linux (experimental):** install the file ending in `_arm64.deb`, or unpack the one ending in `-linux-aarch64.tar.gz`. It needs the 64-bit Raspberry Pi OS, version 12 or newer; the 32-bit one won't run it. Tested on Raspberry Pi OS 13 in a virtual machine, **not yet on a real Raspberry Pi**. BloodVNC doesn't use the Pi's video hardware, so the processor does the video work, and we don't know yet how fast that is.
 
 **The Windows warning.** The programs aren't signed, so SmartScreen says "Windows protected your PC" and "Unknown publisher". That means Windows can't tell who made the file. Only continue if you downloaded it from this repository and its checksum matches `SHA256SUMS` on the release page. In PowerShell, `Get-FileHash FILE.zip` prints the checksum. Then choose **More info**, **Run anyway**. On a work computer, ask IT first.
@@ -64,12 +68,17 @@ bloodvnc host    # share this computer; leave it running
 bloodvnc code    # in a second terminal: make a pairing code
 ```
 
+A code works for one try. If you mistype it, run `bloodvnc code` again.
+
+To find this computer's address on Linux, run `hostname -I`; it's usually the first one. If that command is missing, use `ip -4 addr`. With Tailscale, use `tailscale ip -4`.
+
 **2. On the computer in front of you,** open the BloodVNC window, type the other computer's address, then the code. Or use a terminal:
 
 ```sh
 bloodvnc pair ADDRESS CODE
-bloodvnc list ADDRESS                  # its monitors and workspaces
-bloodvnc view ADDRESS --monitor 0
+bloodvnc view ADDRESS                  # its screen
+bloodvnc list ADDRESS                  # its monitors and workspaces, each with an "id"
+bloodvnc view ADDRESS --monitor ID     # one monitor, by its id from the list
 bloodvnc view ADDRESS --workspace 5    # Hyprland
 ```
 

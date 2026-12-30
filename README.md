@@ -33,7 +33,7 @@ It doesn't carry sound, copy files or connect through a relay.
 | **Linux, GNOME 48** | Yes. GNOME asks once about shortcuts | Yes. Someone must allow it at that computer the first time |
 | **Linux, KDE** | Not tested | Yes. Someone must allow it at that computer the first time |
 | **Linux, Hyprland** | Not tested | Yes, no permission prompt |
-| **Linux, Sway and labwc** | Yes | Yes, no permission prompt |
+| **Linux, Sway and labwc** | Yes | Yes on Sway 1.11 or labwc 0.9, or newer, with no permission prompt. Older versions can't share, including Debian 13's Sway 1.10 |
 | **Linux, X11** | Yes | Yes |
 | **Windows 11** | Yes, tested in a virtual machine | Tested in a virtual machine only |
 | **macOS** | Not in this release | Not in this release |
@@ -59,9 +59,11 @@ Get the files from [Releases](https://github.com/strnadchristopher/BloodVNC/rele
   - **To check a download,** put `SHA256SUMS` in the same folder and run `sha256sum -c --ignore-missing SHA256SUMS`. It should say OK.
 - **Raspberry Pi and other 64-bit ARM Linux (experimental):** install the file ending in `_arm64.deb`, or unpack the one ending in `-linux-aarch64.tar.gz`. It needs the 64-bit Raspberry Pi OS, version 12 or newer; the 32-bit one won't run it. Tested on Raspberry Pi OS 13 in a virtual machine, **not yet on a real Raspberry Pi**. BloodVNC doesn't use the Pi's video hardware, so the processor does the video work, and we don't know yet how fast that is.
 
-**The Windows warning.** The programs aren't signed, so SmartScreen says "Windows protected your PC" and "Unknown publisher". That means Windows can't tell who made the file. Only continue if you downloaded it from this repository and its checksum matches `SHA256SUMS` on the release page. In PowerShell, `Get-FileHash FILE.zip` prints the checksum. Then choose **More info**, **Run anyway**. On a work computer, ask IT first.
+**The Windows warning.** The programs aren't signed, so SmartScreen says "Windows protected your PC" and "Unknown publisher". That means Windows can't tell who made the file. Only continue if you downloaded it from this repository and its checksum matches `SHA256SUMS` on the release page. In PowerShell, `Get-FileHash ~\Downloads\FILE.zip` prints the checksum. Then choose **More info**, **Run anyway**. On a work computer, ask IT first.
 
-**1. On the computer you want to see:**
+**1. On the computer you want to see,** open the BloodVNC window and switch on **Share this computer**. It shows the address and the code. If Windows Firewall asks about `bloodvnc`, choose **Allow**, but only on a network you trust, such as your home network. Don't share on public Wi-Fi. Windows needs an administrator to allow it.
+
+Or use a terminal:
 
 ```sh
 bloodvnc host    # share this computer; leave it running
@@ -69,6 +71,8 @@ bloodvnc code    # in a second terminal: make a pairing code
 ```
 
 A code works for one try. If you mistype it, run `bloodvnc code` again.
+
+On Windows, open PowerShell in the unzipped folder and type `.\bloodvnc` instead of `bloodvnc`, here and in step 2.
 
 To find this computer's address on Linux, run `hostname -I`; it's usually the first one. If that command is missing, use `ip -4 addr`. With Tailscale, use `tailscale ip -4`.
 

@@ -125,6 +125,24 @@ int main(int c, char **v) {
   n = obu(b, 0, 1, seq_bits(ok)); want("no picture", check(&st, b, n, 1920, 1080), BV_AV1_BAD);
   want("nothing", check(&st, b, 0, 1920, 1080), BV_AV1_BAD);
 
+  /* A new or changed header needs a key frame with it; the same header again doesn't. */
+  Seq other = { .w = 1920, .h = 1080, .order = 1 };
+  for (int type = 1; type <= 2; type++) {
+    memset(&st, 0, sizeof st); n = packet(b, ok, (Frm){ .type = type }); want("first header without a key frame", check(&st, b, n, 1920, 1080), BV_AV1_NEED_KEY);
+    n = obu(b, 0, 6, frame_bits(ok, (Frm){ 0 })); want("a key frame whose header was refused", check(&st, b, n, 1920, 1080), BV_AV1_NEED_KEY);
+    n = packet(b, ok, (Frm){ 0 }); want("header and key frame", check(&st, b, n, 1920, 1080), BV_AV1_OK);
+    n = packet(b, ok, (Frm){ .type = type }); want("the same header without a key frame", check(&st, b, n, 1920, 1080), BV_AV1_OK);
+    n = packet(b, other, (Frm){ .type = type }); want("changed header without a key frame", check(&st, b, n, 1920, 1080), BV_AV1_NEED_KEY);
+    n = packet(b, other, (Frm){ 0 }); want("changed header with a key frame", check(&st, b, n, 1920, 1080), BV_AV1_OK);
+  }
+
+  /* Units without end. */
+  for (int extra = 0; extra < 2; extra++) {
+    n = 0; for (int i = 0; i < BV_AV1_UNITS - 3 + extra; i++) n = obu(b, n, 15, (W){ 0 });
+    n += packet(b + n, ok, (Frm){ 0 }); memset(&st, 0, sizeof st);
+    want("as many units as allowed, then one more", check(&st, b, n, 1920, 1080), extra ? BV_AV1_BAD : BV_AV1_OK);
+  }
+
   /* Broken units. */
   for (int k = 0; k < 6; k++) {
     n = packet(b, ok, (Frm){ 0 });

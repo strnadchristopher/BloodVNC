@@ -18,6 +18,8 @@ typedef struct {
   int id_bits, delta_bits;        /* 0 without frame ids */
   int tools, integer_mv, order;   /* tools, integer_mv: 0, 1, or 2 when each frame says; order: bits in an order hint */
   uint8_t level, tier, siting;    /* for the description macOS wants */
+  bool keyed;                     /* a key frame has come in since this sequence header */
+  uint8_t raw[64]; size_t raw_n;  /* the header itself, to tell a repeat from a change */
 } bv_av1;
 
 enum { BV_AV1_BAD = -1, BV_AV1_NEED_KEY = 0, BV_AV1_OK = 1 };
@@ -41,6 +43,9 @@ static inline bool bv_av1_fits(uint32_t real, uint32_t said) {
 static inline bool bv_av1_sequence(const uint8_t *p, size_t n, bv_av1 *s) {
   bv_av1_bits b = { p, n * 8, 0, false };
   memset(s, 0, sizeof *s);
+  if (n > sizeof s->raw) return false;
+  if (n) memcpy(s->raw, p, n);
+  s->raw_n = n;
   if (bv_av1_get(&b, 3)) return false;                /* main profile only */
   if (bv_av1_get(&b, 2)) return false;                /* still pictures */
   if (bv_av1_get(&b, 1)) {                            /* timing */
@@ -126,23 +131,32 @@ static inline int bv_av1_unit(const uint8_t *p, size_t len, size_t *at, const ui
   return head >> 3 & 15;
 }
 
-/* Checks one packet against the announced size. After BV_AV1_BAD `s` is empty, so nothing but a key frame gets in. */
+/* Decoders keep a record of every unit, even an empty one, so a packet can't bring millions of them. */
+enum { BV_AV1_UNITS = 512 };
+
+/* Checks one packet against the announced size. Only a key frame gets in at the start, after BV_AV1_BAD, and after a
+ * sequence header that differs from the last one: any other picture would need pictures the decoder doesn't have. */
 static inline int bv_av1_check(bv_av1 *s, const uint8_t *p, size_t len, uint32_t w, uint32_t h) {
-  const uint8_t *seq = NULL;
-  size_t at = 0, seq_n = 0;
-  int shown = 0;
+  size_t at = 0;
+  int shown = 0, units = 0;
+  bool seq = false;
   while (at < len) {
     const uint8_t *q = NULL;
     size_t size = 0;
+    if (++units > BV_AV1_UNITS) goto bad;
     int type = bv_av1_unit(p, len, &at, &q, &size);
     switch (type) {
     case 1:                                           /* sequence header; a repeat must be the same one */
-      if (shown || (seq && (seq_n != size || memcmp(seq, q, size)))) goto bad;
-      if (!bv_av1_sequence(q, size, s) || !bv_av1_fits(s->w, w) || !bv_av1_fits(s->h, h)) goto bad;
-      seq = q; seq_n = size;
+      if (shown) goto bad;
+      if (!s->have || s->raw_n != size || memcmp(s->raw, q, size)) {
+        if (seq || !bv_av1_sequence(q, size, s)) goto bad;
+      }
+      if (!bv_av1_fits(s->w, w) || !bv_av1_fits(s->h, h)) goto bad;
+      seq = true;
       break;
     case 3: case 6:                                   /* frame header, frame */
-      if (!s->have) return BV_AV1_NEED_KEY;
+      if (s->have && size && !(q[0] & 0xe0)) s->keyed = true; /* not a repeat, and of type key */
+      if (!s->keyed) { memset(s, 0, sizeof *s); return BV_AV1_NEED_KEY; } /* the decoder won't see this header either */
       if (shown++ || !bv_av1_fits(s->w, w) || !bv_av1_fits(s->h, h) || !bv_av1_frame(q, size, s, w, h)) goto bad;
       break;
     case 4: if (!shown) goto bad; break;              /* tiles */

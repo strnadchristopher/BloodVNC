@@ -139,15 +139,16 @@ priv fn greet(dir: str, o: ViewOptions, secret: [u8], fd: std.os.Fd) -> (Opened,
 
 /// From `view_codecs`: H.264 is the better choice here, although the others work too.
 const H264_FIRST: u32 = 0x100
+const AV1: u32 = 4
 
 /// What to ask a host for at first.
-pub fn first_codecs(decodes: u32) -> u32 { if decodes & H264_FIRST != 0 { 1 } else { decodes } }
+pub fn first_codecs(decodes: u32) -> u32 { if decodes & H264_FIRST != 0 { 1 | (decodes & AV1) } else { decodes } }
 
-/// What to ask for when that brought no picture: a host may only make the others. Then back again, since it may
-/// just have been slow.
+/// What to ask for when that brought no picture: a host may only make the others, or its AV1 may not work. Then back
+/// again, since it may just have been slow.
 pub fn next_codecs(decodes: u32, asked: u32) -> u32 {
     let every = decodes & ~H264_FIRST
-    if asked == every { first_codecs(decodes) } else { every }
+    if asked != every && asked != every & ~AV1 { every } else if asked & AV1 != 0 && every & ~AV1 != 0 { every & ~AV1 } else { first_codecs(decodes) }
 }
 
 priv fn shown_name(o: ViewOptions) -> str { if o.label == "" { o.address.clone() } else { o.label.clone() } }
@@ -308,6 +309,8 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
     let match_window = o.match_window
     let greeted = false
     let decodes = Native.view_codecs().to_u32()
+    // After a reconnect, AV1 may have stopped working here.
+    if cfg.codecs & ~decodes != 0 { cfg.codecs = first_codecs(decodes) }
     let patience: u64 = 3_000_000_000
     let asked_at: u64 = 0
     let shown: u64 = 0
@@ -315,6 +318,12 @@ priv fn window_loop(s: Seen, fd: std.os.Fd, window: u64, mut cfg: StreamConfig, 
     let events = Vec.filled<ViewEvent>(64, ViewEvent {})
     try {
         while s.alive.load(.Acquire) {
+            let can_now = Native.view_codecs().to_u32()
+            if can_now != decodes { // AV1 stopped working here, so carry on without it
+                decodes = can_now
+                cfg.codecs = first_codecs(decodes)
+                if start_at == 0 { start_at = now_ns() }
+            }
             if start_at != 0 && now_ns() >= start_at {
                 let b = std.bytes.Bytes.new()
                 put_config(mut b, cfg)

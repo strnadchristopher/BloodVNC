@@ -1,6 +1,7 @@
 // Media Foundation decoder: one access unit in, one NV12 picture out.
 #pragma once
 #include "common.h"
+#include "../common/av1_size.h"
 #include <d3d11_4.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -42,9 +43,11 @@ class Decoder {
   Com<IMFDXGIDeviceManager> manager_;
   bool hw_ = false;
   bool provides_ = false;
+  bv_av1 av1_ = {};
   DWORD out_size_ = 0;
   uint32_t codec_ = 0, w_ = 0, h_ = 0; // announced
   uint32_t cw_ = 0, ch_ = 0, stride_ = 0;
 };
-// Mask of codecs with a decoder installed.
+// Mask of codecs that can be shown here. AV1 only where the GPU decoded a test picture at once.
 int32_t bvw_decoder_codecs();
+void bvw_av1_failed(); // from now on, AV1 isn't offered

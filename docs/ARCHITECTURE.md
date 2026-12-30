@@ -69,6 +69,15 @@ Relative moves are added up, never dropped. The viewer frees a captured mouse af
 5. The pointer is drawn by the client. Its position doesn't wait for video.
 6. An unchanged screen sends nothing.
 
+## Video formats
+
+The viewer says what it can decode, and the host picks the first of AV1, HEVC and H.264 that both ends handle in hardware. H.264 can also be made on the CPU.
+
+- **AV1 encoding in hardware is untested.** It is written for VA-API and NVENC on Linux and for Media Foundation on Windows, but it hasn't run on a GPU that can do it. `tools/av1-check` tests one. A release never makes AV1 on the CPU. macOS offers no AV1 encoder.
+- A viewer offers AV1 only after its GPU has decoded a test picture at once. It never decodes AV1 on the CPU.
+- When AV1 fails on the host, the same picture goes out as a key frame in HEVC or H.264. When it fails three times on the viewer, the viewer asks again without AV1. The session carries on either way.
+- Versions that don't know AV1 never ask for it, so they are never sent it.
+
 ## Security
 
 See `docs/SECURITY.md`. In short: Noise XX over libsodium primitives, one-time pairing codes, device keys, no unauthenticated screen data, and listening only on private and Tailscale addresses by default.

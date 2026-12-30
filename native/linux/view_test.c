@@ -19,10 +19,10 @@ static void events(uint64_t v, int ms) {
 }
 int main(int c, char **a) {
   int W = c > 1 ? atoi(a[1]) : 1280, H = c > 2 ? atoi(a[2]) : 720, N = c > 3 ? atoi(a[3]) : 120, hold = c > 4 ? atoi(a[4]) : 0, fail = 0; char err[200] = ""; uint64_t v;
-  for (int codec = 0; codec < 2; codec++) {
+  for (int codec = 0; codec < 3; codec++) {
     bvc_encoder *e = bvc_enc_open(&(bvc_enc_config){ .codec = codec, .width = W, .height = H, .fps = 60 }, err, sizeof err);
     if (!e) { printf("no encoder: %s\n", err); continue; }
-    bv_view_config cfg = { .width = W, .height = H, .codec = codec ? BV_CODEC_HEVC : BV_CODEC_H264 };
+    bv_view_config cfg = { .width = W, .height = H, .codec = 1u << codec };
     int r = bv_view_open(&cfg, (const uint8_t *)"BloodVNC test", 13, &v);
     if (r < 0) { r = bv_last_error((uint8_t *)err, sizeof err); printf("open: %.*s\n", r, err); return 1; }
     events(v, 200); events(v, 200);
@@ -36,7 +36,7 @@ int main(int c, char **a) {
       c0 += cpu() - q; bv_view_get_stats(v, &st); t[i] = st.present_ns / 1e6; d[i] = st.decode_ns / 1e6; events(v, 0); usleep(5000);
     }
     qsort(t, N, sizeof *t, cmp); qsort(d, N, sizeof *d, cmp);
-    printf("%s hw %u last %lu/%d | submit to presented p50 %.2f p99 %.2f ms | decode p50 %.2f p99 %.2f ms | cpu %.2f ms/frame\n", codec ? "hevc" : "h264", st.hardware, (unsigned long)st.last_id, N, t[N / 2], t[N * 99 / 100], d[N / 2], d[N * 99 / 100], c0 / N);
+    printf("%s hw %u last %lu/%d | submit to presented p50 %.2f p99 %.2f ms | decode p50 %.2f p99 %.2f ms | cpu %.2f ms/frame\n", (const char *[]){ "h264", "hevc", "av1" }[codec], st.hardware, (unsigned long)st.last_id, N, t[N / 2], t[N * 99 / 100], d[N / 2], d[N * 99 / 100], c0 / N);
     if (st.last_id != (uint64_t)N) fail = 1;
     uint32_t bar[64 * 32]; for (int i = 0; i < 64 * 32; i++) bar[i] = 0xff00ff00; bv_view_overlay(v, 10, 10, 64, 32, (uint8_t *)bar, sizeof bar);
     bv_cursor cu = { .serial = 1, .visible = 1, .width = 64, .height = 32, .hot_x = 3, .hot_y = 3 }; bv_view_cursor(v, &cu, (uint8_t *)bar, sizeof bar);

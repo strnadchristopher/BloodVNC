@@ -22,7 +22,7 @@ BV_HOST_BACKEND(bv_login)
 
 typedef struct {
   uint64_t id; bv_stream_config cfg; login_monitor m; atomic_int refs, stop, want_key; _Atomic uint32_t kbps, fps;
-  pthread_mutex_t cap; bvc_encoder *enc; int codec, no_gpu; uint32_t cur_kbps, fb; uint64_t next_id, last_ns, sent_ns; uint8_t *shadow; size_t shadow_len;
+  pthread_mutex_t cap; bvc_encoder *enc; int no_gpu; uint32_t cur_kbps, fb; uint64_t next_id, last_ns, sent_ns; uint8_t *shadow; size_t shadow_len;
   bv_frame pend; bvc_packet pkt; int has_pend, resized;
 } stream;
 #define MAX_STREAM 4
@@ -100,13 +100,7 @@ static int open_encoder(stream *s) {
   double kx = s->cfg.width ? (double)s->cfg.width / s->m.w : 1, ky = s->cfg.height ? (double)s->cfg.height / s->m.h : 1, k = kx < ky ? kx : ky;
   if (k < 1) { w = (int)(w * k) & ~1; h = (int)(h * k) & ~1; }
   bvc_enc_config c = { .width = w < 16 ? 16 : w, .height = h < 16 ? 16 : h, .fps = (int)s->fps, .kbps = (int)s->kbps };
-  static const struct { uint32_t bit; int codec, backend; } order[] = {
-    { BV_CODEC_HEVC, BVC_HEVC, BVC_VAAPI }, { BV_CODEC_HEVC, BVC_HEVC, BVC_NVENC }, { BV_CODEC_H264, BVC_H264, BVC_AUTO } };
-  bvc_enc_close(s->enc); s->enc = NULL;
-  for (int i = 0; i < 3 && !s->enc; i++) if (s->cfg.codecs & order[i].bit) {
-    c.codec = order[i].codec; c.backend = order[i].backend; s->codec = (int)order[i].bit;
-    s->enc = bvc_enc_open(&c, err, sizeof err);
-  }
+  bvc_enc_close(s->enc); s->enc = bvc_enc_best(&c, s->cfg.codecs, err, sizeof err);
   if (!s->enc) return bv_set_error(BV_E_UNSUPPORTED, "no encoder for this client: %s", err);
   s->pend.width = (uint32_t)c.width; s->pend.height = (uint32_t)c.height; s->cur_kbps = s->kbps; s->no_gpu = 0; s->fb = 0; s->has_pend = 0;
   return 0;
@@ -187,7 +181,7 @@ int32_t bv_login_host_stream_next(uint64_t id, uint32_t ms, bv_frame *info, uint
     r = grab(s, now);
     if (r == 0) { if (now >= end) break; if (s->want_key) usleep(5000); continue; }
     if (r < 0) break;
-    s->pend.id = s->next_id++; s->pend.capture_ns = now; s->pend.encode_ns = bv_now() - now; s->pend.codec = (uint32_t)s->codec;
+    s->pend.id = s->next_id++; s->pend.capture_ns = now; s->pend.encode_ns = bv_now() - now; s->pend.codec = s->pkt.codec;
     s->pend.ref_id_lo = s->pkt.key ? 0 : (uint32_t)(s->pend.id - 1);
     s->pend.flags = (s->pkt.key ? BV_FRAME_KEY : 0) | (s->resized ? BV_FRAME_RESIZED : 0); s->has_pend = 1;
   }

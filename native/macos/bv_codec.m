@@ -2,6 +2,9 @@
 #import "bv_mac.h"
 #import <VideoToolbox/VideoToolbox.h>
 #include <os/lock.h>
+#include <stdatomic.h>
+#include "../common/av1_probe.h"
+#include "../common/av1_size.h"
 
 static const uint8_t kStart[4] = {0, 0, 0, 1};
 enum { LTR_RING = 64 };
@@ -329,6 +332,7 @@ static _Atomic int g_stuck;
     NSData *_sets[3];
     uint32_t _codec;
     uint64_t _codedW, _codedH;
+    bv_av1 _av1;
     uint64_t _seen[64];  // ids decoded recently, so a missing reference is noticed at once
 }
 
@@ -342,6 +346,7 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
 - (void)forget {
     _sets[0] = _sets[1] = _sets[2] = nil;
     memset(_seen, 0, sizeof _seen);
+    memset(&_av1, 0, sizeof _av1);
     [self closeSession];
 }
 
@@ -357,7 +362,14 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
     size_t n[3], c = 0;
     for (int i = 0; i < 3; i++) if (_sets[i]) p[c] = _sets[i].bytes, n[c++] = _sets[i].length;
     CMVideoFormatDescriptionRef fd = NULL;
-    OSStatus e = codec == BV_CODEC_HEVC ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, c, p, n, 4, NULL, &fd)
+    OSStatus e;
+    if (codec == BV_CODEC_AV1) {  // CoreMedia has no helper for this one: the "av1C" box, then the sequence header
+        uint8_t head[4] = {0x81, _av1.level, (uint8_t)(_av1.tier << 7 | 0x0C | _av1.siting), 0};
+        NSMutableData *box = [NSMutableData dataWithBytes:head length:4];
+        [box appendData:_sets[0]];
+        NSDictionary *ext = @{(id)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: @{@"av1C": box}};
+        e = CMVideoFormatDescriptionCreate(NULL, kCMVideoCodecType_AV1, (int32_t)_codedW, (int32_t)_codedH, (__bridge CFDictionaryRef)ext, &fd);
+    } else e = codec == BV_CODEC_HEVC ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, c, p, n, 4, NULL, &fd)
                                         : CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, c, p, n, 4, &fd);
     if (e) { bvm_fail(BV_E_FAIL, @"bad video header (%d)", (int)e); return NO; }
     if (_fd) CFRelease(_fd);
@@ -381,7 +393,8 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
 - (CVPixelBufferRef)decode:(const uint8_t *)data length:(size_t)len info:(const bv_frame *)info status:(int32_t *)status {
     nal nals[512];
     BOOL hevc = info->codec == BV_CODEC_HEVC, key = (info->flags & BV_FRAME_KEY) != 0, changed = info->codec != _codec;
-    if (info->codec != BV_CODEC_HEVC && info->codec != BV_CODEC_H264) {
+    BOOL av1 = info->codec == BV_CODEC_AV1;
+    if (info->codec != BV_CODEC_HEVC && info->codec != BV_CODEC_H264 && !av1) {
         *status = bvm_fail(BV_E_UNSUPPORTED, @"codec %u isn't supported here", info->codec);
         return NULL;
     }
@@ -389,13 +402,37 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
         *status = bvm_fail(BV_E_FAIL, @"the video decoder stopped answering; restart BloodVNC");
         return NULL;
     }
-    if (changed) { _sets[0] = _sets[1] = _sets[2] = nil; _codec = info->codec; }
+    if (changed) { _sets[0] = _sets[1] = _sets[2] = nil; _codec = info->codec; memset(&_av1, 0, sizeof _av1); }
     if (!key && info->ref_id_lo) {
         uint64_t s = _seen[info->ref_id_lo % 64];
         if ((uint32_t)s != info->ref_id_lo) { *status = bvm_fail(BV_E_AGAIN, @"missing an earlier frame"); return NULL; }
     }
-    size_t count = split(data, len, nals, 512), body = 0;
-    for (size_t i = 0; i < count; i++) {
+    size_t count = 0, body = 0;
+    if (av1) {
+        int ok = bv_av1_check(&_av1, data, len, info->width, info->height);
+        if (ok == BV_AV1_BAD) {
+            [self forget];
+            *status = bvm_fail(BV_E_INVALID, @"the video isn't the %ux%u that was announced", info->width, info->height);
+            return NULL;
+        }
+        if (ok == BV_AV1_NEED_KEY) { *status = bvm_fail(BV_E_AGAIN, @"waiting for a key frame"); return NULL; }
+        _codedW = _av1.w, _codedH = _av1.h;
+        for (size_t at = 0; at < len;) {
+            const uint8_t *q, *from = data + at;
+            size_t n;
+            int type = bv_av1_unit(data, len, &at, &q, &n);
+            size_t whole = (size_t)(data + at - from);
+            if (type == 1) {
+                NSData *d = [NSData dataWithBytes:from length:whole];
+                if (![d isEqualToData:_sets[0]]) { _sets[0] = d; changed = YES; }
+            }
+            if (type == 2 || type == 15) continue;  // delimiters and padding don't belong in a sample
+            if (count == 512) { [self forget]; *status = bvm_fail(BV_E_INVALID, @"too many parts in one picture"); return NULL; }
+            nals[count++] = (nal){from, whole};
+            body += whole;
+        }
+    } else count = split(data, len, nals, 512);
+    for (size_t i = 0; !av1 && i < count; i++) {
         if (!nals[i].n) continue;
         int type = hevc ? (nals[i].p[0] >> 1) & 63 : nals[i].p[0] & 31;
         int set = hevc ? (type >= 32 && type <= 34 ? type - 32 : -1) : type == 7 ? 0 : type == 8 ? 1 : -1;
@@ -408,9 +445,9 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
         else body += nals[i].n + 4;
     }
     if (changed || !_s) {
-        BOOL ready = _sets[0] && _sets[1] && (!hevc || _sets[2]);
+        BOOL ready = _sets[0] && (av1 || (_sets[1] && (!hevc || _sets[2])));
         if (!ready) { *status = bvm_fail(BV_E_AGAIN, @"waiting for a key frame"); return NULL; }
-        if (!coded_size(_sets[hevc].bytes, _sets[hevc].length, hevc, &_codedW, &_codedH)) {
+        if (!av1 && !coded_size(_sets[hevc].bytes, _sets[hevc].length, hevc, &_codedW, &_codedH)) {
             [self forget];
             *status = bvm_fail(BV_E_INVALID, @"bad video header");
             return NULL;
@@ -428,9 +465,9 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
     for (size_t i = 0; !e && i < count; i++) {
         if (!nals[i].n) continue;
         uint32_t be = CFSwapInt32HostToBig((uint32_t)nals[i].n);
-        memcpy(w, &be, 4);
-        memcpy(w + 4, nals[i].p, nals[i].n);
-        w += 4 + nals[i].n;
+        if (!av1) memcpy(w, &be, 4), w += 4;
+        memcpy(w, nals[i].p, nals[i].n);
+        w += nals[i].n;
     }
     if (!e) e = CMSampleBufferCreateReady(NULL, bb, _fd, 1, 0, NULL, 1, &body, &sb);
     BVShot *shot = [BVShot new];
@@ -491,9 +528,27 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
 }
 @end
 
+// AV1 is offered only where the hardware decoded a test picture, and no longer once it keeps failing on real ones.
+static _Atomic int g_av1 = -1;
+void bvm_av1_failed(void) { g_av1 = 0; }
+
+static BOOL av1_works(void) {
+    if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) return NO;
+    BVDecoder *d = [BVDecoder new];
+    bv_frame f = {.id = 1, .width = BV_AV1_PROBE_W, .height = BV_AV1_PROBE_H, .codec = BV_CODEC_AV1, .flags = BV_FRAME_KEY};
+    int32_t st = 0;
+    CVPixelBufferRef p = [d decode:bv_av1_probe length:sizeof bv_av1_probe info:&f status:&st];
+    BOOL ok = p && d.hardware;
+    if (p) CVPixelBufferRelease(p);
+    [d invalidate];
+    return ok;
+}
+
 int32_t bv_view_codecs(void) {
     int32_t m = 0;
+    if (g_av1 < 0) { int ok = av1_works(), unknown = -1; atomic_compare_exchange_strong(&g_av1, &unknown, ok); }
+    if (g_av1 > 0) m |= BV_CODEC_AV1;
     if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) m |= BV_CODEC_HEVC;
     if (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) m |= BV_CODEC_H264;
-    return m ?: BV_CODEC_H264;
+    return m & (BV_CODEC_HEVC | BV_CODEC_H264) ? m : m | BV_CODEC_H264;
 }

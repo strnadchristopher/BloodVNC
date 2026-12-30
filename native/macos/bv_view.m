@@ -64,6 +64,7 @@ typedef struct { float rect[4]; float src[2]; float full, pad; } uniforms;
     CVMetalTextureCacheRef _cache;
     dispatch_queue_t _present;
     BVDecoder *_decoder;
+    int _av1Fails;
     uint32_t _flags;
     BOOL _hidden, _grabbing, _overlayHover;
     BOOL _wantFull, _turning;            // full screen asked for; macOS is animating a change
@@ -309,6 +310,10 @@ static CGRect fit(CGSize src, CGSize dst) {
     uint64_t t0 = bvm_now_ns();
     int32_t st = 0;
     CVPixelBufferRef pb = [_decoder decode:data length:len info:info status:&st];
+    if (info->codec == BV_CODEC_AV1) {  // three failures in a row, and the core asks for another format
+        if (pb) _av1Fails = 0;
+        else if (((info->flags & BV_FRAME_KEY) || st != BV_E_AGAIN) && ++_av1Fails == 3) bvm_av1_failed();
+    }
     if (!pb) {
         if (st != BV_E_AGAIN && _holding) dispatch_async(dispatch_get_main_queue(), ^{ [self uncapture:3]; });
         return st;

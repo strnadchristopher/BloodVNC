@@ -31,6 +31,7 @@ Later connections need only the device keys. A changed host key is an error, nev
 - At most 16 connections that have not signed in. Each has 5 seconds to speak and 20 in total. When all 16 places are taken, the oldest from the busiest address makes way.
 - Anyone who can reach the port can use up an open pairing code with a wrong guess. They learn nothing, and you make a new code.
 - Every length is checked before memory is reserved.
+- AV1 video is read before the decoder sees it (`native/common/av1_size.h`). A picture of another size than announced is refused, and so is every AV1 feature that can change the size later.
 - Times, positions, movement and sizes from the other side are cut to a sensible range before anything calculates with them.
 
 ## Exposure

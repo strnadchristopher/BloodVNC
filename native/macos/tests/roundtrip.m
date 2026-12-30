@@ -1,6 +1,8 @@
 // Drives the real encoder, decoder and hidden viewer with drawn frames. Needs no desktop session or approvals.
 //   native/macos/build.sh && native/macos/tests/run.sh
 #import "../bv_mac.h"
+#include "../../common/av1_probe.h"
+#import <VideoToolbox/VideoToolbox.h>
 #include <math.h>
 #include <sys/resource.h>
 
@@ -129,6 +131,38 @@ static void codec_test(uint32_t codec, int w, int h) {
 static const uint8_t kCropH264[] = {0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xc0, 0x3c, 0xda, 0x00, 0x40, 0x00, 0x20, 0x1e, 0x00, 0x6c, 0x18, 0x01, 0xd3, 0x70, 0x11, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00, 0x14, 0x0f, 0x08, 0x04, 0x2a, 0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x0f, 0xc8, 0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00};
 static const uint8_t kCropHEVC[] = {0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0xb4, 0x95, 0x98, 0x09, 0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0xb4, 0xa0, 0x00, 0x80, 0x08, 0x00, 0x40, 0x07, 0x00, 0x36, 0x0c, 0x00, 0xe9, 0xb9, 0x65, 0x66, 0x92, 0x4c, 0xaf, 0x01, 0x68, 0x08, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00, 0x03, 0x00, 0x50, 0x40, 0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xc1, 0x72, 0xb4, 0x62, 0x40, 0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xaf, 0x00};
 
+// AV1 has no encoder here, so this uses one fixed picture. Macs without AV1 hardware must not offer it.
+static void av1_test(void) {
+    BVDecoder *dec = [BVDecoder new];
+    bv_frame f = {.id = 1, .width = BV_AV1_PROBE_W, .height = BV_AV1_PROBE_H, .codec = BV_CODEC_AV1, .flags = BV_FRAME_KEY};
+    uint32_t lies[][2] = {{640, 360}, {192, 256}, {256, 192}, {258, 256}, {0, 0}, {UINT32_MAX, UINT32_MAX}};
+    int32_t st = 0;
+    bool hw = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1), offered = (bv_view_codecs() & BV_CODEC_AV1) != 0;
+    CHECK(!offered || hw, "AV1 offered without hardware");
+    int shown = 0;
+    for (size_t i = 0; i <= sizeof lies / sizeof *lies; i++) {
+        CVPixelBufferRef out = [dec decode:bv_av1_probe length:sizeof bv_av1_probe info:&f status:&st];
+        CHECK(out || !offered, "honest AV1 picture %zu gave %d", i, st);
+        if (out) shown++, CVPixelBufferRelease(out);
+        if (i == sizeof lies / sizeof *lies) break;
+        bv_frame lie = f;
+        lie.width = lies[i][0], lie.height = lies[i][1];
+        out = [dec decode:bv_av1_probe length:sizeof bv_av1_probe info:&lie status:&st];
+        CHECK(!out && st == BV_E_INVALID, "AV1 announced as %ux%u gave %d", lie.width, lie.height, st);
+        if (out) CVPixelBufferRelease(out);
+    }
+    for (size_t n = 1; n < sizeof bv_av1_probe; n++) {  // cut short anywhere
+        uint8_t *cut = malloc(n);
+        memcpy(cut, bv_av1_probe, n);
+        CVPixelBufferRef out = [dec decode:cut length:n info:&f status:&st];
+        CHECK(!out, "AV1 cut to %zu bytes was shown", n);
+        if (out) CVPixelBufferRelease(out);
+        free(cut);
+    }
+    printf("av1: hardware %s, offered %s, honest pictures shown %d of 7 (last status %d)\n", hw ? "yes" : "no", offered ? "yes" : "no", shown, st);
+    [dec invalidate];
+}
+
 static bool refused_for_size(BVDecoder *dec, const uint8_t *p, size_t n, bv_frame *f) {
     int32_t st = 0;
     CVPixelBufferRef out = [dec decode:p length:n info:f status:&st];
@@ -241,6 +275,7 @@ int main(void) {
             CHECK(bvm_hid_to_mac(bvm_mac_to_hid(k)) == k, "key %u doesn't map back", u);
         }
         printf("%d keys map both ways; decodes mask %d\n", keys, bv_view_codecs());
+        av1_test();
         codec_test(BV_CODEC_HEVC, 1280, 720);
         codec_test(BV_CODEC_H264, 1280, 720);
         uint32_t both[] = {BV_CODEC_HEVC, BV_CODEC_H264};

@@ -20,7 +20,7 @@ esac
 deps=${BV_DEPS:-build/deps/linux}
 # Blood assumes AVX2, which many small PCs lack, and on arm64 Armv8.2, which a Raspberry Pi 4 lacks. The video code picks the fastest instructions when it runs, so nothing is lost.
 export BLOOD_CPU=${BLOOD_CPU:-$cpu}
-[ -f "$deps/lib/libavcodec.a" ] || native/linux/codec/build-deps.sh "$deps" "${JOBS:-$(nproc)}"
+native/linux/codec/build-deps.sh "$deps" "${JOBS:-$(nproc)}"
 native/linux/build.sh
 tools/deps.sh
 "$blood/blood" pkg fetch

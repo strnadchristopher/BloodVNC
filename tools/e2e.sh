@@ -33,6 +33,16 @@ BV_STUB_DECODES=259 BV_STUB_FRAMES=60 LIMIT=8 expect "a viewer that prefers H.26
 if [[ $(grep -o "codecs .*" "$dir/host.log" | sort -u) == "codecs 1" ]]; then echo "ok    and asks for nothing else"; else echo "FAIL  codecs asked for"; cat "$dir/host.log"; failed=1; fi
 stop; export BV_STUB_ENCODES=2; start; unset BV_STUB_ENCODES
 BV_STUB_DECODES=259 BV_STUB_FRAMES=60 LIMIT=12 expect "a host with only HEVC still shows its screen" "udp" viewer view 127.0.0.1 --stats
+# AV1: used when both ends know it, never sent to a viewer that doesn't, and dropped in the middle when it breaks.
+stop; export BV_STUB_ENCODES=7; start; unset BV_STUB_ENCODES
+: >"$dir/host.log"
+BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "AV1 flows between two ends that know it" "bad 0" viewer view 127.0.0.1 --stats
+BV_STUB_DECODES=3 BV_STUB_FRAMES=60 LIMIT=8 expect "a viewer without AV1 is never sent it" "bad 0" viewer view 127.0.0.1 --stats
+: >"$dir/host.log"
+BV_STUB_DECODES=7 BV_STUB_AV1_BREAKS=60 BV_STUB_FRAMES=100000 LIMIT=8 viewer view 127.0.0.1 --stats >"$dir/av1.log"
+if [[ $(grep -o "codecs .*" "$dir/host.log" | tr '\n' ' ') == "codecs 7 codecs 3 " ]] && [[ $(tail -4 "$dir/av1.log" | grep -c 'fps [1-9]') -ge 1 ]]; then echo "ok    when AV1 breaks, the same session carries on in HEVC"; else echo "FAIL  AV1 breaking"; cat "$dir/av1.log" "$dir/host.log"; failed=1; fi
+stop; start
+BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "a host without AV1 works with a viewer that has it" "bad 0" viewer view 127.0.0.1 --stats
 stop; start
 # The same through a bad network: 5% loss and 20 ms each way, then no UDP at all.
 python3 -I tools/lossy.py $((port + 1)) "$port" 5 20 >"$dir/net.log" & net=$!

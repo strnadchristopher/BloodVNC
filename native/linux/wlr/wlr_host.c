@@ -99,17 +99,8 @@ static int open_encoder(stream *s, int t) {
   if (k < 1) { w = (int)(W * k + 0.5) & ~1; h = (int)(H * k + 0.5) & ~1; }
   if (w < 16) w = 16;
   if (h < 16) h = 16;
-  bvc_enc_close(s->enc); s->enc = NULL;
   bvc_enc_config c = { .width = w, .height = h, .fps = (int)s->fps, .kbps = (int)s->kbps, .transform = t, .render_node = s->node[0] ? s->node : NULL };
-  if (s->cfg.codecs & BV_CODEC_HEVC) {
-    static const int hw[] = { BVC_VAAPI, BVC_NVENC };
-    c.codec = BVC_HEVC; s->codec = BV_CODEC_HEVC;
-    for (int i = 0; i < 2 && !s->enc; i++) { c.backend = hw[i]; s->enc = bvc_enc_open(&c, err, sizeof err); }
-  }
-  if (!s->enc && (s->cfg.codecs & BV_CODEC_H264)) {
-    c.codec = BVC_H264; c.backend = BVC_AUTO; s->codec = BV_CODEC_H264;
-    s->enc = bvc_enc_open(&c, err, sizeof err);
-  }
+  bvc_enc_close(s->enc); s->enc = bvc_enc_best(&c, s->cfg.codecs, err, sizeof err);
   if (!s->enc) return bv_set_error(BV_E_UNSUPPORTED, "no encoder for this client: %s", err);
   s->hw = strstr(bvc_enc_name(s->enc), "vaapi") != NULL;
   s->cur_kbps = s->kbps; s->pend.width = (uint32_t)w; s->pend.height = (uint32_t)h;
@@ -240,7 +231,7 @@ static int32_t fill(stream *s, uint64_t end) {
       continue;
     }
     if (key) s->want_key = 0;
-    s->pend.id = s->next_id++; s->pend.capture_ns = now; s->pend.encode_ns = bv_now() - now; s->pend.codec = (uint32_t)s->codec;
+    s->pend.id = s->next_id++; s->pend.capture_ns = now; s->pend.encode_ns = bv_now() - now; s->pend.codec = s->pkt.codec;
     s->pend.ref_id_lo = s->pkt.key ? 0 : (uint32_t)(s->pend.id - 1);
     s->pend.flags = (s->pkt.key ? BV_FRAME_KEY : 0) | (s->resized ? BV_FRAME_RESIZED : 0);
     s->has_pend = 1;

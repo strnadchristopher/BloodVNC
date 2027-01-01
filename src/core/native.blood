@@ -46,6 +46,7 @@ pub shareable extern service Native {
     fn host_sign(w: u32, h: u32, bgra: [u8]) -> i32 = "bv_host_sign"
     fn clipboard_next(timeout_ms: u32, mut buf: [u8]) -> i32 = "bv_clipboard_next"
     fn clipboard_set(text: [u8]) -> i32 = "bv_clipboard_set"
+    fn view_allow_av1(on: i32) = "bv_view_allow_av1"
     fn view_codecs() -> i32 = "bv_view_codecs"
     fn view_open(cfg: ViewConfig, title: [u8], @ptr mut handle: [u64]) -> i32 = "bv_view_open"
     fn view_submit(v: u64, info: Frame, data: [u8]) -> i32 = "bv_view_submit"
@@ -63,6 +64,7 @@ pub shareable extern service Native {
     fn data_dir(mut buf: [u8]) -> i32 = "bv_shell_data_dir"
 }
 
+pub const E_UNSUPPORTED: i32 = -2
 pub const E_SPACE: i32 = -4
 pub const VIEW_FULLSCREEN: u32 = 1
 pub const VIEW_GRAB_KEYS: u32 = 2

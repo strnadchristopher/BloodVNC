@@ -33,16 +33,44 @@ BV_STUB_DECODES=259 BV_STUB_FRAMES=60 LIMIT=8 expect "a viewer that prefers H.26
 if [[ $(grep -o "codecs .*" "$dir/host.log" | sort -u) == "codecs 1" ]]; then echo "ok    and asks for nothing else"; else echo "FAIL  codecs asked for"; cat "$dir/host.log"; failed=1; fi
 stop; export BV_STUB_ENCODES=2; start; unset BV_STUB_ENCODES
 BV_STUB_DECODES=259 BV_STUB_FRAMES=60 LIMIT=12 expect "a host with only HEVC still shows its screen" "udp" viewer view 127.0.0.1 --stats
-# AV1: used when both ends know it, never sent to a viewer that doesn't, and dropped in the middle when it breaks.
+# AV1 is off until both ends turn it on. Everything here could make and show it, so only the setting keeps it away.
+av1() { BLOODVNC_DATA=$dir/h "$bin" av1 share "$1" && BLOODVNC_DATA=$dir/v "$bin" av1 view "$2"; }
+asked() { grep -o "codecs .*" "$dir/host.log" | sort -u | tr '\n' ' '; }
+without() { # name, what the host's encoder may be asked for
+  : >"$dir/host.log"
+  local out; out=$(BV_STUB_DECODES=${DECODES:-7} BV_STUB_FRAMES=60 LIMIT=8 viewer view 127.0.0.1 --stats)
+  if [[ $out == *"shown 60 bad 0"* && $out != *"AV1 picture"* && $(asked) == "$2" ]]; then echo "ok    $1"; else echo "FAIL  $1: $out"; cat "$dir/host.log"; failed=1; fi
+}
 stop; export BV_STUB_ENCODES=7; start; unset BV_STUB_ENCODES
+for d in h v; do
+  if [[ $(BLOODVNC_DATA=$dir/$d "$bin" av1) == $'share off\nview off' ]]; then echo "ok    AV1 is off at first ($d)"; else echo "FAIL  AV1 default ($d)"; failed=1; fi
+done
+without "no AV1 by default" "codecs 3 "
+DECODES=263 without "no AV1 by default when H.264 comes first" "codecs 1 "
+av1 on off; without "no AV1 when only the host has it on" "codecs 3 "
+av1 off on; without "a host with AV1 off drops it from what a viewer asks for" "codecs 3 "
 : >"$dir/host.log"
-BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "AV1 flows between two ends that know it" "bad 0" viewer view 127.0.0.1 --stats
-BV_STUB_DECODES=3 BV_STUB_FRAMES=60 LIMIT=8 expect "a viewer without AV1 is never sent it" "bad 0" viewer view 127.0.0.1 --stats
+out=$(BV_STUB_DECODES=4 BV_STUB_FRAMES=60 LIMIT=4 viewer view 127.0.0.1 --stats)
+if [[ $out != *"AV1 picture"* && -z $(asked) ]]; then echo "ok    a viewer that asks only for AV1 gets nothing from it"; else echo "FAIL  AV1 only: $out"; failed=1; fi
+echo maybe >"$dir/h/av1.share"; without "a damaged setting counts as off" "codecs 3 "
+av1 on on
+: >"$dir/host.log"
+BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "AV1 flows when both ends have it on" "AV1 picture" viewer view 127.0.0.1 --stats
+BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "and arrives whole" "shown 60 bad 0" viewer view 127.0.0.1 --stats
+if [[ $(asked) == "codecs 7 " ]]; then echo "ok    and is asked for"; else echo "FAIL  AV1 asked for"; failed=1; fi
+DECODES=3 without "a viewer that can't show AV1 is never sent it" "codecs 3 "
 : >"$dir/host.log"
 BV_STUB_DECODES=7 BV_STUB_AV1_BREAKS=60 BV_STUB_FRAMES=100000 LIMIT=8 viewer view 127.0.0.1 --stats >"$dir/av1.log"
 if [[ $(grep -o "codecs .*" "$dir/host.log" | tr '\n' ' ') == "codecs 7 codecs 3 " ]] && [[ $(tail -4 "$dir/av1.log" | grep -c 'fps [1-9]') -ge 1 ]]; then echo "ok    when AV1 breaks, the same session carries on in HEVC"; else echo "FAIL  AV1 breaking"; cat "$dir/av1.log" "$dir/host.log"; failed=1; fi
-stop; start
-BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "a host without AV1 works with a viewer that has it" "bad 0" viewer view 127.0.0.1 --stats
+av1 on off
+stop; export BV_STUB_ENCODES=7 BV_STUB_FORCES=4; start; unset BV_STUB_ENCODES BV_STUB_FORCES
+# No picture comes, so the viewer asks again after 3 seconds and again after 6 more. None of that may ask for AV1.
+: >"$dir/host.log"
+BV_STUB_DECODES=263 BV_STUB_FRAMES=60 LIMIT=13 viewer view 127.0.0.1 --stats >"$dir/av1.log"
+if ! grep -q "AV1 picture\|fps [1-9]" "$dir/av1.log" && [[ $(grep -o "codecs .*" "$dir/host.log" | tr '\n' ' ') == "codecs 1 codecs 3 codecs 1 " ]]; then echo "ok    AV1 sent anyway is refused, and asking again leaves it out"; else echo "FAIL  AV1 sent anyway"; cat "$dir/av1.log" "$dir/host.log"; failed=1; fi
+av1 on on; stop; start
+BV_STUB_DECODES=7 BV_STUB_FRAMES=60 LIMIT=8 expect "a host without AV1 works with a viewer that has it" "shown 60 bad 0" viewer view 127.0.0.1 --stats
+av1 off off
 stop; start
 # The same through a bad network: 5% loss and 20 ms each way, then no UDP at all.
 python3 -I tools/lossy.py $((port + 1)) "$port" 5 20 >"$dir/net.log" & net=$!

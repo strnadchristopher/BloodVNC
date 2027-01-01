@@ -19,6 +19,8 @@ static void events(uint64_t v, int ms) {
 }
 int main(int c, char **a) {
   int W = c > 1 ? atoi(a[1]) : 1280, H = c > 2 ? atoi(a[2]) : 720, N = c > 3 ? atoi(a[3]) : 120, hold = c > 4 ? atoi(a[4]) : 0, fail = 0; char err[200] = ""; uint64_t v;
+  if (bv_view_codecs() & BV_CODEC_AV1) { puts("AV1 offered while it is off"); fail = 1; }
+  bv_view_allow_av1(1);
   for (int codec = 0; codec < 3; codec++) {
     bvc_encoder *e = bvc_enc_open(&(bvc_enc_config){ .codec = codec, .width = W, .height = H, .fps = 60 }, err, sizeof err);
     if (!e) { printf("no encoder: %s\n", err); continue; }

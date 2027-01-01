@@ -27,6 +27,8 @@ pub linear struct Joined { fd: std.os.Fd, opened: Opened, session: u32, sessions
 
 priv struct Seen {
     tx: std.sync.Mutex<LinkTx>
+    /// Whether AV1 is on here. Pictures in it are refused otherwise.
+    av1: bool
     alive: std.sync.Atomic<bool>
     epoch: std.sync.Atomic<u64>
     last: std.sync.Atomic<u64>
@@ -156,6 +158,9 @@ priv fn shown_name(o: ViewOptions) -> str { if o.label == "" { o.address.clone()
 /// Shows the remote screen until the window closes. Call it on the main thread.
 pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let cfg = o.config
+    let av1 = av1_on(dir, .View)
+    // Before the first `view_codecs`, which tries a test picture on the GPU when AV1 is allowed.
+    Native.view_allow_av1(if av1 { 1 } else { 0 })
     let decodes = Native.view_codecs().to_u32()
     cfg.codecs = first_codecs(decodes)
     let first = join(dir, o)?
@@ -171,7 +176,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
     let bar = bar_new(std.os.target() is .MacOs, cfg.width.to_i32(), cfg.height.to_i32())
     bar.full = o.fullscreen
 
-    if view_session(move first, dir, report, o, window, mut cfg, mut flags, mut bar)? { return }
+    if view_session(move first, dir, report, o, window, av1, mut cfg, mut flags, mut bar)? { return }
     // The connection dropped. Keep the window, with its last picture, and keep trying until it is closed.
     let again = o
     again.code = ""
@@ -188,7 +193,7 @@ pub fn view_run(dir: str, o: ViewOptions) needs { std.sys.Dns, std.os.Libc, std.
         }
         let _ = Native.view_title(window, std.bytes.of_str("${shown_name(o)} - BloodVNC"))
         wait = 300
-        if view_session(move next, dir, report, o, window, mut cfg, mut flags, mut bar)? { return }
+        if view_session(move next, dir, report, o, window, av1, mut cfg, mut flags, mut bar)? { return }
     }
 }
 
@@ -247,7 +252,7 @@ priv fn uncapture(window: u64, flags: u32) needs { Native } {
 }
 
 /// One connection, start to end. True when it ended on purpose, false when it dropped.
-priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, window: u64, mut cfg: StreamConfig, mut flags: u32, mut bar: Bar) -> bool needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
+priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, window: u64, av1: bool, mut cfg: StreamConfig, mut flags: u32, mut bar: Bar) -> bool needs { std.sys.Dns, std.os.Libc, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, Sodium, Native } fails { ViewError } {
     let Joined { fd, opened, session, .. } = move j
     defer shut(move fd)
     let Opened { tx, rx, udp_send, udp_recv, .. } = move opened
@@ -262,7 +267,7 @@ priv fn view_session(move j: Joined, dir: str, report: Report, o: ViewOptions, w
     defer shut(move udp)
 
     let s = Seen {
-        tx: std.sync.Mutex.new(move tx), alive: std.sync.Atomic.new(true), epoch: std.sync.Atomic.new<u64>(0), last: std.sync.Atomic.new<u64>(0),
+        tx: std.sync.Mutex.new(move tx), av1, alive: std.sync.Atomic.new(true), epoch: std.sync.Atomic.new<u64>(0), last: std.sync.Atomic.new<u64>(0),
         video: std.sync.Atomic.new<u64>(0), offset: std.sync.Atomic.new<i64>(0), rtt: std.sync.Atomic.new<u64>(0), frames: std.sync.Atomic.new<u64>(0),
         bytes: std.sync.Atomic.new<u64>(0), age_sum: std.sync.Atomic.new<u64>(0), age_max: std.sync.Atomic.new<u64>(0), lost: std.sync.Atomic.new<u64>(0),
         asked_at: std.sync.Atomic.new<u64>(0), repairs: std.sync.Atomic.new<u64>(0), slow: std.sync.Atomic.new(true),
@@ -425,7 +430,8 @@ priv fn receive(s: Seen, report: Report, fd: std.os.Fd, window: u64, data: [u8],
         while ready && take_frame(mut a) is .Some(blob) {
             let .Some(f) = get_frame(blob) else { continue }
             let begin = now_ns()
-            let rc = Native.view_submit(window, f, blob[FRAME_HEADER..])
+            // A host may send what it wasn't asked for.
+            let rc = if f.codec == AV1 && !s.av1 { E_UNSUPPORTED } else { Native.view_submit(window, f, blob[FRAME_HEADER..]) }
             spent += since(now_ns(), begin)
             if rc < 0 { forget_shown(mut a); bad = true; break }
             s.epoch.store(current_epoch(a).to_u64(), .Release)

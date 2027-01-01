@@ -37,6 +37,7 @@ int main(int c, char **v) {
   Com<ID3D11Texture2D> tex;
   uint8_t *px = (uint8_t *)malloc((size_t)W * H * 3 / 2);
   if (!px || FAILED(dev->CreateTexture2D(&td, nullptr, tex.out()))) { puts("RESULT: FAIL, no picture memory on the GPU"); return 1; }
+  bv_view_allow_av1(1);
   bool decodes = bvw_decoder_codecs() & BV_CODEC_AV1;
   Decoder d;
   if (decodes && d.open(BV_CODEC_AV1, W, H, dev.p, true) < 0) decodes = false;

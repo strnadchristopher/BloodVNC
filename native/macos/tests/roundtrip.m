@@ -137,6 +137,8 @@ static void av1_test(void) {
     bv_frame f = {.id = 1, .width = BV_AV1_PROBE_W, .height = BV_AV1_PROBE_H, .codec = BV_CODEC_AV1, .flags = BV_FRAME_KEY};
     uint32_t lies[][2] = {{640, 360}, {192, 256}, {256, 192}, {258, 256}, {0, 0}, {UINT32_MAX, UINT32_MAX}};
     int32_t st = 0;
+    CHECK(!(bv_view_codecs() & BV_CODEC_AV1), "AV1 offered while it is off");
+    bv_view_allow_av1(1);
     bool hw = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1), offered = (bv_view_codecs() & BV_CODEC_AV1) != 0;
     CHECK(!offered || hw, "AV1 offered without hardware");
     int shown = 0;

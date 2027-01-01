@@ -32,7 +32,9 @@ int32_t bv_host_stream_start(const bv_stream_config *c, uint64_t *s) {
   fprintf(stderr, "stub host: codecs %u\n", (unsigned)c->codecs);
   uint32_t both = c->codecs & knob("BV_STUB_ENCODES", BV_CODEC_H264);
   if (!both) return BV_E_UNSUPPORTED;
-  codec = both & BV_CODEC_AV1 ? BV_CODEC_AV1 : both & BV_CODEC_HEVC ? BV_CODEC_HEVC : BV_CODEC_H264;
+  /* BV_STUB_FORCES plays a host that sends a format nobody asked for. */
+  uint32_t forced = knob("BV_STUB_FORCES", 0);
+  codec = forced ? forced : both & BV_CODEC_AV1 ? BV_CODEC_AV1 : both & BV_CODEC_HEVC ? BV_CODEC_HEVC : BV_CODEC_H264;
   made = 0; atomic_store(&good, UINT64_MAX); *s = 1; started = 1; return 0; }
 int32_t bv_host_stream_next(uint64_t s, uint32_t ms, bv_frame *f, uint8_t *b, size_t cap) {
   if (!started) return BV_E_GONE;
@@ -73,11 +75,13 @@ int32_t bv_host_presence(const uint8_t *w, size_t n) { return getenv("BV_STUB_SI
 int32_t bv_clipboard_next(uint32_t ms, uint8_t *b, size_t cap) { nap(ms); return 0; }
 int32_t bv_clipboard_set(const uint8_t *t, size_t n) { return 0; }
 /* BV_STUB_AV1_BREAKS=N: from picture N on, this viewer can't decode AV1 any more. */
-static _Atomic int av1_broke;
-int32_t bv_view_codecs(void) { uint32_t m = knob("BV_STUB_DECODES", BV_CODEC_H264); return (int32_t)(av1_broke ? m & ~(uint32_t)BV_CODEC_AV1 : m); }
+static _Atomic int av1_broke, av1_allowed;
+void bv_view_allow_av1(int32_t on) { av1_allowed = on == 1; }
+int32_t bv_view_codecs(void) { uint32_t m = knob("BV_STUB_DECODES", BV_CODEC_H264); return (int32_t)(av1_broke || !av1_allowed ? m & ~(uint32_t)BV_CODEC_AV1 : m); }
 int32_t bv_view_open(const bv_view_config *c, const uint8_t *t, size_t n, uint64_t *v) { *v = 9; return 0; }
 int32_t bv_view_submit(uint64_t v, const bv_frame *f, const uint8_t *d, size_t n) {
   nap(knob("BV_STUB_DECODE_MS", 0));
+  if (f->codec == BV_CODEC_AV1) { static _Atomic int told; if (!atomic_exchange(&told, 1)) fprintf(stderr, "stub view: AV1 picture\n"); }
   if (f->codec == BV_CODEC_AV1 && f->id >= knob("BV_STUB_AV1_BREAKS", UINT32_MAX)) { av1_broke = 1; return BV_E_AGAIN; }
   if (!(f->codec & (uint32_t)bv_view_codecs())) { bad++; return BV_E_UNSUPPORTED; }
   /* Size alone says nothing: a rate limit makes pictures smaller. Both ends carry the id. */

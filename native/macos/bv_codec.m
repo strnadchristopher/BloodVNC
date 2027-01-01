@@ -529,7 +529,8 @@ static void decoded(void *ctx, void *ref, OSStatus st, VTDecodeInfoFlags fl, CVI
 @end
 
 // AV1 is offered only where the hardware decoded a test picture, and no longer once it keeps failing on real ones.
-static _Atomic int g_av1 = -1;
+static _Atomic int g_av1 = -1, g_av1_allowed;
+void bv_view_allow_av1(int32_t on) { g_av1_allowed = on == 1; }
 void bvm_av1_failed(void) { g_av1 = 0; }
 
 static BOOL av1_works(void) {
@@ -554,6 +555,7 @@ int32_t bv_view_codecs(void) {
         atomic_compare_exchange_strong(&others, &unknown, found ? found : BV_CODEC_H264);
     }
     int32_t m = others;
+    if (!g_av1_allowed) return m;
     if (g_av1 < 0) { int ok = av1_works(), unknown = -1; atomic_compare_exchange_strong(&g_av1, &unknown, ok); }
     if (g_av1 > 0) m |= BV_CODEC_AV1;
     return m;

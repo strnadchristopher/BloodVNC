@@ -141,9 +141,10 @@ static int current(int on) { return SDL_GL_MakeCurrent(V.win, on ? V.gl : NULL);
 static void wake(void) { SDL_Event e = { .type = V.wake }; SDL_PushEvent(&e); }
 
 /* AV1 is only offered where the GPU decoded a test picture, and no longer once it keeps failing on real ones. */
-static atomic_int av1 = -1; static int av1_fails;
+static atomic_int av1 = -1, av1_allowed; static int av1_fails;
+API void bv_view_allow_av1(int32_t on) { atomic_store(&av1_allowed, on == 1); }
 API int32_t bv_view_codecs(void) {
-  int a = atomic_load(&av1);
+  int a = atomic_load(&av1_allowed) ? atomic_load(&av1) : 0;
   if (a < 0) { a = bvc_dec_av1(NULL); atomic_store(&av1, a); }
   return BV_CODEC_H264 | BV_CODEC_HEVC | (a ? BV_CODEC_AV1 : 0);
 }

@@ -56,7 +56,8 @@ static HRESULT find_decoder(uint32_t codec, IMFTransform **out) {
 }
 
 // Microsoft's AV1 decoder is an optional Store extension, and it falls back to the CPU without saying so.
-static volatile LONG g_av1 = -1;
+static volatile LONG g_av1 = -1, g_av1_allowed;
+extern "C" void bv_view_allow_av1(int32_t on) { InterlockedExchange(&g_av1_allowed, on == 1); }
 static bool av1_works() {
   Com<ID3D11Device> dev;
   if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
@@ -90,6 +91,7 @@ int32_t bvw_decoder_codecs() {
     others = found;
   }
   int32_t mask = others;
+  if (!g_av1_allowed) return mask;
   if (g_av1 < 0) { LONG ok = av1_works(); InterlockedCompareExchange(&g_av1, ok, -1); }
   if (g_av1 > 0) mask |= BV_CODEC_AV1;
   return mask;

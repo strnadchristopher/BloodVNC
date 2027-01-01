@@ -29,6 +29,8 @@ int main(int n, char **v) {
   if (n < 6) return 2;
   static Clip good, bad;
   uint32_t w = (uint32_t)atoi(v[2]), h = (uint32_t)atoi(v[3]);
+  if (bvw_decoder_codecs() & BV_CODEC_AV1) { puts("AV1 offered while it is off"); return 1; }
+  bv_view_allow_av1(1);
   printf("offered to hosts: %d (4 is AV1, only with a GPU that decodes it)\n", bvw_decoder_codecs());
   if (!load(v[1], &good)) return 1;
   Decoder d;

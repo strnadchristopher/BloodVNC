@@ -71,11 +71,13 @@ Relative moves are added up, never dropped. The viewer frees a captured mouse af
 
 ## Video formats
 
-The viewer says what it can decode, and the host picks the first of AV1, HEVC and H.264 that both ends handle in hardware. H.264 can also be made on the CPU.
+The viewer says what it can decode, and the host picks the first of AV1, HEVC and H.264 that both ends handle in hardware. AV1 takes part only when it is turned on at both ends. H.264 can also be made on the CPU.
 
+- **AV1 is off by default.** `bloodvnc av1 share on` allows it on the computer that shares, `bloodvnc av1 view on` on the one that views, and `bloodvnc av1` shows both settings. They are kept in the data folder as `av1.share` and `av1.view`, and count from the next connection.
+- With it off, a viewer never asks for AV1, doesn't try its GPU with it, and refuses AV1 pictures a host sends anyway. A host removes AV1 from what a viewer asks for before it picks an encoder. Both checks are in `src/core`, so they hold on every platform.
 - **AV1 encoding in hardware is untested.** It is written for VA-API and NVENC on Linux and for Media Foundation on Windows, but it hasn't run on a GPU that can do it. `tools/av1-check` tests one. A release never makes AV1 on the CPU. macOS offers no AV1 encoder.
-- A viewer offers AV1 only after its GPU has decoded a test picture at once. It never decodes AV1 on the CPU.
-- When AV1 fails on the host, the same picture goes out as a key frame in HEVC or H.264. When it fails three times on the viewer, the viewer asks again without AV1. The session carries on either way.
+- With AV1 on, a viewer offers it only after its GPU has decoded a test picture at once. It never decodes AV1 on the CPU.
+- When AV1 fails on the host, the same picture goes out as a key frame in HEVC or H.264. When it fails three times on the viewer, the viewer asks again without AV1. The session carries on either way. That covers AV1 that fails. Falling back when AV1 is only slow or looks bad has not been shown to work.
 - Versions that don't know AV1 never ask for it, so they are never sent it.
 
 ## Security

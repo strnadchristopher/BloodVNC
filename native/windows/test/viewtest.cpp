@@ -66,6 +66,8 @@ int main(int c, char **v) {
   a.w = atoi(v[2]); a.h = atoi(v[3]); a.fps = c > 4 ? atoi(v[4]) : 60; a.loops = c > 5 ? atoi(v[5]) : 1;
   a.keys = c > 7 ? atoi(v[7]) : 0;
   uint32_t hold = c > 6 ? atoi(v[6]) : 0;
+  printf("codecs %d while AV1 is off\n", bv_view_codecs());
+  bv_view_allow_av1(1);
   printf("codecs %d\n", bv_view_codecs());
   bv_view_config cfg = {};
   cfg.flags = BV_VIEW_GRAB_KEYS;

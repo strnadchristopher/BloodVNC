@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds build/native/libbvnative.a for Linux: every host backend, the viewer, tray and codecs.
-# BV_DEPS points at the output of codec/build-deps.sh (default build/deps/linux; built when missing).
+# BV_DEPS points at the output of codec/build-deps.sh (default build/deps/linux; built when missing or out of date).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd); cd "$root"
 deps=${BV_DEPS:-$root/build/deps/linux}
-[ -f "$deps/lib/libSDL3.a" ] && [ -f "$deps/lib/libavcodec.a" ] || native/linux/codec/build-deps.sh "$deps"
+native/linux/codec/build-deps.sh "$deps"
 cc=${CC:-clang}; obj=$root/build/native/linux; out=$root/build/native/libbvnative.a
 rm -rf "$obj"; mkdir -p "$obj"
 flags=(-std=gnu11 -O2 -g -fPIC -fvisibility=hidden -Wall -Wextra -Werror=implicit-function-declaration -Wno-missing-field-initializers

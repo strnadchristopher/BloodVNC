@@ -33,6 +33,8 @@ void bvm_tray_presence(NSString *who);
 @property(nonatomic) uint64_t nextId;
 @end
 
+void bvm_av1_failed(void);  // from now on, AV1 isn't offered
+
 // Hardware decoder. Returns a retained 4:2:0 pixel buffer, or NULL with *status set to a BV_E_* code.
 @interface BVDecoder : NSObject
 - (CVPixelBufferRef)decode:(const uint8_t *)data length:(size_t)len info:(const bv_frame *)info status:(int32_t *)status CF_RETURNS_RETAINED;

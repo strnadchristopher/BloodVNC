@@ -41,7 +41,7 @@ typedef struct {
   /* capture */
   conn x; uint8_t dmg_ev, rr_ev; xcb_damage_damage_t dmg; xcb_xfixes_region_t region;
   xcb_shm_seg_t seg; uint8_t *px;
-  bvc_encoder *enc; int codec, dirty, resized, y0, y1; uint32_t cur_kbps;
+  bvc_encoder *enc; int dirty, resized, y0, y1; uint32_t cur_kbps;
   uint64_t next_id, last_ns; bv_frame pend; bvc_packet pkt; int has_pend;
   /* cursor */
   conn k; uint8_t fix_ev, xi_op; bv_cursor last; int have_cursor;
@@ -243,16 +243,8 @@ static int open_encoder(stream *s) {
   if (k < 1) { w = (int)(w * k + 0.5) & ~1; h = (int)(h * k + 0.5) & ~1; }
   if (w < 16) w = 16;
   if (h < 16) h = 16;
-  bvc_enc_close(s->enc); s->enc = NULL;
   bvc_enc_config c = { .width = w, .height = h, .fps = (int)s->fps, .kbps = (int)s->kbps };
-  if (s->cfg.codecs & BV_CODEC_HEVC) {
-    c.codec = BVC_HEVC; s->codec = BV_CODEC_HEVC;
-    static const int hw[] = { BVC_VAAPI, BVC_NVENC };
-    for (int i = 0; i < 2 && !s->enc; i++) { c.backend = hw[i]; s->enc = bvc_enc_open(&c, err, sizeof err); }
-  }
-  if (!s->enc && (s->cfg.codecs & BV_CODEC_H264)) {
-    c.codec = BVC_H264; c.backend = BVC_AUTO; s->codec = BV_CODEC_H264; s->enc = bvc_enc_open(&c, err, sizeof err);
-  }
+  bvc_enc_close(s->enc); s->enc = bvc_enc_best(&c, s->cfg.codecs, err, sizeof err);
   if (!s->enc) return bv_set_error(BV_E_UNSUPPORTED, "no encoder for this client: %s", err);
   s->cur_kbps = s->kbps; s->pend.width = w; s->pend.height = h; s->has_pend = 0;
   return 0;
@@ -382,7 +374,7 @@ static int32_t capture(stream *s, uint32_t ms, bv_frame *info, uint8_t *buf, siz
       if (bvc_enc_pixels(s->enc, s->px, s->rw * 4, s->rw, s->rh, NULL, 0, (int64_t)(t0 / 1000), 1, &s->pkt) < 0) return bv_set_error(BV_E_FAIL, "encoding failed");
       s->dirty = 0;
     }
-    s->pend.id = s->next_id; s->pend.capture_ns = t0; s->pend.encode_ns = bv_now() - t0; s->pend.codec = (uint32_t)s->codec;
+    s->pend.id = s->next_id; s->pend.capture_ns = t0; s->pend.encode_ns = bv_now() - t0; s->pend.codec = s->pkt.codec;
     s->pend.ref_id_lo = s->pkt.key ? 0 : (uint32_t)(s->next_id - 1);
     s->pend.flags = (s->pkt.key ? BV_FRAME_KEY : 0) | (s->resized ? BV_FRAME_RESIZED : 0);
     s->has_pend = 1; s->next_id++;

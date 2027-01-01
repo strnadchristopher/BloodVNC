@@ -323,7 +323,7 @@ priv fn watch(g: Gate, dir: str, secret: [u8], ip: [u8], fd: std.os.Fd, udp: std
     }
     let _ = all {
         host_control(l, fd, rx_copy(rx))?,
-        host_video(l, fd, udp)?,
+        host_video(l, dir, fd, udp)?,
         host_hello(l, ip, udp, packet_receiver(session, udp_recv.clone()))?,
         host_guard(g, dir, secret, peer, session.to_u64(), l, fd)?,
         host_cursor(l, fd)?,
@@ -439,7 +439,7 @@ priv fn keep(l: Live, epoch: u32, id: u64, blob: [u8]) {
     }
 }
 
-priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
+priv fn host_video(l: Live, dir: str, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Sodium, Native } fails { LinkError } {
     defer l.alive.store(false, .Release)
     let current: Option<StreamConfig> = .None
     let handle = [0u64]
@@ -460,12 +460,17 @@ priv fn host_video(l: Live, fd: std.os.Fd, udp: std.os.Fd) needs { std.sys.Net, 
         if next is .Some(_) || handle[0] == 0 {
             l.stream.store(0, .Release)
             if handle[0] != 0 { let _ = Native.stream_stop(handle[0]); handle[0] = 0 }
-            let rc = Native.stream_start(cfg, mut handle)
+            // Every stream on every platform starts here, so a viewer can't get AV1 by asking for it.
+            let only_av1 = cfg.codecs == AV1
+            if !av1_on(dir, .Share) { cfg.codecs = cfg.codecs & ~AV1 }
+            // Nothing left is a refusal. Some platforms would read 0 as no preference.
+            let refused = only_av1 && cfg.codecs == 0
+            let rc = if refused { E_UNSUPPORTED } else { Native.stream_start(cfg, mut handle) }
             let b = std.bytes.Bytes.new()
             if rc < 0 {
                 handle[0] = 0
                 b.push_u32_le(0)
-                b.push_str(native_error())
+                b.push_str(if refused { "AV1 is off on that computer" } else { native_error() })
                 say(l, fd, MSG_STARTED, b)?
                 pause(500_000)?
                 continue

@@ -1,5 +1,6 @@
 #include "decode.h"
 #include "hevc_size.h"
+#include "../common/av1_probe.h"
 #include <mferror.h>
 #include <codecapi.h>
 #include <strmif.h>
@@ -54,20 +55,53 @@ static HRESULT find_decoder(uint32_t codec, IMFTransform **out) {
   return hr;
 }
 
+// Microsoft's AV1 decoder is an optional Store extension, and it falls back to the CPU without saying so.
+static volatile LONG g_av1 = -1, g_av1_allowed;
+extern "C" void bv_view_allow_av1(int32_t on) { InterlockedExchange(&g_av1_allowed, on == 1); }
+static bool av1_works() {
+  Com<ID3D11Device> dev;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
+                               D3D11_SDK_VERSION, dev.out(), nullptr, nullptr))) return false;
+  Com<ID3D11VideoDevice> video;
+  BOOL can = FALSE;
+  static const GUID main0 = {0xb8be4ccb, 0xcf53, 0x46ba, {0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}}; // D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0
+  if (FAILED(dev.as(video)) || FAILED(video->CheckVideoDecoderFormat(&main0, DXGI_FORMAT_NV12, &can)) || !can) return false;
+  Com<ID3D11Multithread> mt;
+  if (SUCCEEDED(dev.as(mt))) mt->SetMultithreadProtected(TRUE);
+  Decoder d;
+  Picture p;
+  bool ok = d.open(BV_CODEC_AV1, BV_AV1_PROBE_W, BV_AV1_PROBE_H, dev.p, true) == 0 && d.decode(bv_av1_probe, sizeof bv_av1_probe, 1, &p) == 1 && p.texture;
+  d.close();
+  return ok;
+}
+void bvw_av1_failed() { InterlockedExchange(&g_av1, 0); }
+
+// The viewer asks on every pass of its loop. Windows is asked about H.264 and HEVC until it finds H.264, then never
+// again: it's slow, and a lookup that fails for a moment must not change the format in the middle of a session.
+static volatile LONG g_others = -1;
 int32_t bvw_decoder_codecs() {
-  int32_t mask = 0;
-  for (uint32_t c : {BV_CODEC_H264, BV_CODEC_HEVC}) {
-    Com<IMFTransform> t;
-    if (SUCCEEDED(find_decoder(c, t.out()))) mask |= (int32_t)c;
+  LONG others = g_others;
+  if (others < 0) {
+    LONG found = 0;
+    for (uint32_t c : {BV_CODEC_H264, BV_CODEC_HEVC}) {
+      Com<IMFTransform> t;
+      if (SUCCEEDED(find_decoder(c, t.out()))) found |= (LONG)c;
+    }
+    if (found & BV_CODEC_H264) InterlockedCompareExchange(&g_others, found, -1); // every host needs it, so ask again without it
+    others = found;
   }
+  int32_t mask = others;
+  if (!g_av1_allowed) return mask;
+  if (g_av1 < 0) { LONG ok = av1_works(); InterlockedCompareExchange(&g_av1, ok, -1); }
+  if (g_av1 > 0) mask |= BV_CODEC_AV1;
   return mask;
 }
 
 int32_t Decoder::open(uint32_t codec, uint32_t w, uint32_t h, ID3D11Device *device, bool hardware) {
   close();
-  codec_ = codec; w_ = w; h_ = h;
+  codec_ = codec; w_ = w; h_ = h; av1_ = {};
   // Only what bv_view_codecs offers: another computer can't pick a decoder whose size isn't checked.
-  if (codec != BV_CODEC_H264 && codec != BV_CODEC_HEVC) return bvw_fail(BV_E_UNSUPPORTED, "no decoder for this video format");
+  if (codec != BV_CODEC_H264 && codec != BV_CODEC_HEVC && codec != BV_CODEC_AV1) return bvw_fail(BV_E_UNSUPPORTED, "no decoder for this video format");
   const MfApi *mf = bvw_mf();
   if (!mf) return bvw_fail(BV_E_UNSUPPORTED, "Media Foundation is not installed on this Windows");
   HRESULT hr = find_decoder(codec, mft_.out());
@@ -143,6 +177,7 @@ int32_t Decoder::decode(const uint8_t *data, size_t len, uint64_t id, Picture *o
   if (!mf || !mft_) return bvw_fail(BV_E_INVALID, "decoder is closed");
   if (!len || len > 64u << 20) return bvw_fail(BV_E_INVALID, "bad frame size");
   if (codec_ == BV_CODEC_HEVC && !bvw_hevc_size_ok(data, len, w_, h_)) return bvw_fail(BV_E_FAIL, "the video isn't the size its frame announced");
+  if (codec_ == BV_CODEC_AV1 && bv_av1_check(&av1_, data, len, w_, h_) != BV_AV1_OK) return bvw_fail(BV_E_FAIL, "the video isn't the size its frame announced");
   Com<IMFMediaBuffer> buf;
   Com<IMFSample> in;
   BYTE *dst = nullptr;

@@ -53,25 +53,32 @@ DWORD stop_and_wait(SC_HANDLE s) {
   return ERROR_TIMEOUT;
 }
 
-// Brings this person's device key and paired devices along, so the host keeps its identity.
-void copy_settings(const wchar_t *from) {
-  PWSTR base = nullptr;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_System, 0, nullptr, &base))) return;
-  wchar_t to[kPath], a[kPath], b[kPath];
-  swprintf(to, kPath, L"%ls\\config\\systemprofile\\AppData\\Local\\BloodVNC", base);
-  CoTaskMemFree(base);
-  // Inherits the system profile's access: LocalSystem and administrators only.
-  if (int e = SHCreateDirectoryExW(nullptr, to, nullptr); e && e != ERROR_ALREADY_EXISTS) return;
+void copy_files(const wchar_t *from, const wchar_t *to) {
+  wchar_t a[kPath], b[kPath];
   swprintf(a, kPath, L"%ls\\*", from);
   WIN32_FIND_DATAW f;
   HANDLE h = FindFirstFileW(a, &f);
   if (h == INVALID_HANDLE_VALUE) return;
   do {
     if (f.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+    // The service would keep its own copy, so turning AV1 off later wouldn't reach it. It stays off there.
+    if (!_wcsnicmp(f.cFileName, L"av1.", 4)) continue;
     if (swprintf(a, kPath, L"%ls\\%ls", from, f.cFileName) > 0 && swprintf(b, kPath, L"%ls\\%ls", to, f.cFileName) > 0)
       CopyFileW(a, b, TRUE); // never replaces what the service already has
   } while (FindNextFileW(h, &f));
   FindClose(h);
+}
+
+// Brings this person's device key and paired devices along, so the host keeps its identity.
+void copy_settings(const wchar_t *from) {
+  PWSTR base = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_System, 0, nullptr, &base))) return;
+  wchar_t to[kPath];
+  swprintf(to, kPath, L"%ls\\config\\systemprofile\\AppData\\Local\\BloodVNC", base);
+  CoTaskMemFree(base);
+  // Inherits the system profile's access: LocalSystem and administrators only.
+  if (int e = SHCreateDirectoryExW(nullptr, to, nullptr); e && e != ERROR_ALREADY_EXISTS) return;
+  copy_files(from, to);
 }
 
 DWORD install(const wchar_t *settings) {

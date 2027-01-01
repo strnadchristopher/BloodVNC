@@ -41,7 +41,7 @@ typedef struct {
   /* under the PipeWire loop lock */
   struct pw_buffer *fresh, *taken; atomic_int busy; int lost, w, h; uint32_t fourcc; uint64_t modifier, fresh_ns;
   /* under cap */
-  pthread_mutex_t cap; bvc_encoder *enc; int codec, enc_w, enc_h, hw, no_gpu, has_pend, resized; uint32_t cur_kbps; uint64_t next_id, last_ns; bv_frame pend; bvc_packet pkt;
+  pthread_mutex_t cap; bvc_encoder *enc; int enc_w, enc_h, hw, no_gpu, has_pend, resized; uint32_t cur_kbps; uint64_t next_id, last_ns; bv_frame pend; bvc_packet pkt;
   /* under cur */
   pthread_mutex_t cur; pthread_cond_t moved; int cx, cy, seen; uint32_t cw, ch, hx, hy; uint64_t serial, change, told; uint8_t *img; size_t img_len;
 } stream;
@@ -373,12 +373,7 @@ static int open_encoder(stream *s, int W, int H) {
   double kx = s->cfg.width ? (double)s->cfg.width / W : 1, ky = s->cfg.height ? (double)s->cfg.height / H : 1, k = kx < ky ? kx : ky;
   if (k < 1) { w = (int)(W * k + 0.5) & ~1; h = (int)(H * k + 0.5) & ~1; }
   bvc_enc_config c = { .width = w < 16 ? 16 : w, .height = h < 16 ? 16 : h, .fps = (int)s->fps, .kbps = (int)s->kbps };
-  static const struct { uint32_t bit; int codec, backend; } order[] = {
-    { BV_CODEC_HEVC, BVC_HEVC, BVC_VAAPI }, { BV_CODEC_HEVC, BVC_HEVC, BVC_NVENC }, { BV_CODEC_H264, BVC_H264, BVC_AUTO } };
-  bvc_enc_close(s->enc); s->enc = NULL;
-  for (int i = 0; i < 3 && !s->enc; i++) if (s->cfg.codecs & order[i].bit) {
-    c.codec = order[i].codec; c.backend = order[i].backend; s->codec = (int)order[i].bit; s->enc = bvc_enc_open(&c, err, sizeof err);
-  }
+  bvc_enc_close(s->enc); s->enc = bvc_enc_best(&c, s->cfg.codecs, err, sizeof err);
   if (!s->enc) return bv_set_error(BV_E_UNSUPPORTED, "no encoder for this client: %s", err);
   s->hw = strstr(bvc_enc_name(s->enc), "vaapi") != NULL; s->enc_w = W; s->enc_h = H; s->cur_kbps = s->kbps; s->has_pend = 0;
   s->pend.width = (uint32_t)c.width; s->pend.height = (uint32_t)c.height;
@@ -449,7 +444,7 @@ static int32_t fill(stream *s, uint64_t end) {
     } else if (key && s->next_id > 1) { if (bvc_enc_repeat(s->enc, (int64_t)(at / 1000), 1, &s->pkt) < 0) return bv_set_error(BV_E_FAIL, "encoding failed"); }
     else return 0;
     if (key) s->want_key = 0;
-    s->last_ns = t0; s->pend.id = s->next_id++; s->pend.capture_ns = at; s->pend.encode_ns = bv_now() - t0; s->pend.codec = (uint32_t)s->codec;
+    s->last_ns = t0; s->pend.id = s->next_id++; s->pend.capture_ns = at; s->pend.encode_ns = bv_now() - t0; s->pend.codec = s->pkt.codec;
     s->pend.ref_id_lo = s->pkt.key ? 0 : (uint32_t)(s->pend.id - 1);
     s->pend.flags = (s->pkt.key ? BV_FRAME_KEY : 0) | (s->resized && s->pkt.key && s->pend.id > 1 ? BV_FRAME_RESIZED : 0); s->has_pend = 1;
     return 1;

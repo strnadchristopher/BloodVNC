@@ -158,6 +158,9 @@ int32_t bv_clipboard_set(const uint8_t *text, size_t len);
 /* ---- View: one native window that decodes and shows a stream ------------------------------ */
 /* open, poll and close run on the process's main thread. submit, cursor, overlay and stats may run
  * on any thread. */
+/* AV1 is off until this is called with 1, before anything else here. While it's off, bv_view_codecs leaves AV1 out
+ * and doesn't try the GPU with it. */
+void bv_view_allow_av1(int32_t on);
 int32_t bv_view_codecs(void); /* mask this machine can decode, hardware first */
 
 enum {

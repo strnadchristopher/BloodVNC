@@ -1,4 +1,6 @@
 #include "bv_codec.h"
+#include "../../common/av1_size.h"
+#include "../../common/av1_probe.h"
 #include <stdatomic.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -37,6 +39,9 @@ static int have_va(void) {
 struct bvc_encoder {
     bvc_enc_config cfg;
     int backend, opened_key;      /* opened_key: the next frame must be a keyframe */
+    int dead;                     /* AV1 failed, and nothing else opened on the same device */
+    char *node;                   /* our copy of cfg.render_node */
+    bv_av1 av1;
     AVCodecContext *ctx;
     AVPacket *pkt;
     AVFrame *frame;               /* last converted picture, kept for repeats */
@@ -51,15 +56,33 @@ static VADisplay va_of(AVBufferRef *dev) {
     return ((AVVAAPIDeviceContext *)((AVHWDeviceContext *)dev->data)->hwctx)->display;
 }
 
+/* AV1 counts quantisers from 0 to 255. This gives the one with the same step as H.264's and HEVC's 1..51. */
+static int quant(int codec, int q) {
+    static const uint8_t to[] = { 1, 1, 1, 1, 1, 2, 3, 4, 6, 7, 9, 11, 13, 16, 18, 22, 25, 29, 33, 38, 44, 50, 57, 65, 74, 84, 95 };
+    if (codec != BVC_AV1) return q;
+    return q < 27 ? to[q < 0 ? 0 : q] : q > 51 ? 255 : 95 + (q - 26) * 32 / 5;
+}
+
+/* BVC_TEST_AV1 (tests only, never in a release) makes AV1 on the CPU, for machines whose GPU can only decode it. */
+#ifdef BVC_TEST_AV1
+#define SOFT_AV1 "libaom-av1"
+int bvc_test_soft = 1, bvc_test_break; /* use it at all; fail at this many pictures from now */
+#else
+#define SOFT_AV1 0
+#endif
+
 static int open_ctx(bvc_encoder *e, char *err, size_t n) {
-    static const char *names[2][4] = {
-        { 0, "libopenh264", "h264_vaapi", "h264_nvenc" }, { 0, 0, "hevc_vaapi", "hevc_nvenc" } };
+    static const char *names[3][4] = {
+        { 0, "libopenh264", "h264_vaapi", "h264_nvenc" }, { 0, 0, "hevc_vaapi", "hevc_nvenc" }, { 0, SOFT_AV1, "av1_vaapi", "av1_nvenc" } };
     const char *name = names[e->cfg.codec][e->backend];
+#ifdef BVC_TEST_AV1
+    if (e->cfg.codec == BVC_AV1 && !bvc_test_soft && e->backend == BVC_SOFTWARE) name = NULL;
+#endif
     const AVCodec *c = name ? avcodec_find_encoder_by_name(name) : NULL;
     if (!c) { fail(err, n, "no such encoder in this build"); return -1; }
     AVCodecContext *x = avcodec_alloc_context3(c);
     if (!x) return -1;
-    int fps = e->cfg.fps, q = e->cfg.quality ? e->cfg.quality : DEFAULT_QP;
+    int fps = e->cfg.fps, q = quant(e->cfg.codec, e->cfg.quality ? e->cfg.quality : DEFAULT_QP);
     x->width = e->cfg.width; x->height = e->cfg.height;
     x->time_base = (AVRational){ 1, 1000000 };
     x->framerate = (AVRational){ fps, 1 };
@@ -80,7 +103,7 @@ static int open_ctx(bvc_encoder *e, char *err, size_t n) {
         av_dict_set(&o, "async_depth", "1", 0);
         av_dict_set(&o, "rc_mode", e->cfg.kbps ? "VBR" : "CQP", 0);
         if (!e->cfg.kbps) av_dict_set_int(&o, "qp", q, 0);
-        else x->qmin = 10;
+        else x->qmin = quant(e->cfg.codec, 10);
     } else if (e->backend == BVC_NVENC) {
         x->pix_fmt = AV_PIX_FMT_BGR0;
         av_dict_set(&o, "preset", "p3", 0); av_dict_set(&o, "tune", "ull", 0);
@@ -88,6 +111,11 @@ static int open_ctx(bvc_encoder *e, char *err, size_t n) {
         av_dict_set(&o, "forced-idr", "1", 0);
         av_dict_set(&o, "rc", e->cfg.kbps ? "cbr" : "constqp", 0);
         if (!e->cfg.kbps) av_dict_set_int(&o, "qp", q, 0);
+    } else if (e->cfg.codec == BVC_AV1) {
+        x->pix_fmt = AV_PIX_FMT_YUV420P; x->thread_count = 4;
+        av_dict_set(&o, "usage", "realtime", 0); av_dict_set(&o, "cpu-used", "8", 0); av_dict_set(&o, "lag-in-frames", "0", 0);
+        av_dict_set(&o, "row-mt", "1", 0); av_dict_set(&o, "tiles", "2x2", 0);
+        if (!e->cfg.kbps) av_dict_set_int(&o, "crf", q / 4, 0);
     } else {
         x->pix_fmt = AV_PIX_FMT_YUV420P;
         x->thread_count = 0; x->slices = 4;
@@ -126,7 +154,7 @@ static int open_vaapi(bvc_encoder *e, char *err, size_t n) {
 }
 
 bvc_encoder *bvc_enc_open(const bvc_enc_config *cfg, char *err, size_t n) {
-    if (cfg->width < 16 || cfg->height < 16 || (cfg->width | cfg->height) & 1 || cfg->codec < 0 || cfg->codec > 1) {
+    if (cfg->width < 16 || cfg->height < 16 || (cfg->width | cfg->height) & 1 || cfg->codec < 0 || cfg->codec > BVC_AV1) {
         fail(err, n, "unsupported size or codec"); return NULL;
     }
     static const int order[] = { BVC_VAAPI, BVC_NVENC, BVC_SOFTWARE };
@@ -136,6 +164,7 @@ bvc_encoder *bvc_enc_open(const bvc_enc_config *cfg, char *err, size_t n) {
         bvc_encoder *e = calloc(1, sizeof *e);
         if (!e) return NULL;
         e->cfg = *cfg; e->backend = order[i];
+        if (cfg->render_node && !(e->cfg.render_node = e->node = strdup(cfg->render_node))) { free(e); return NULL; }
         if (e->cfg.kbps < 0) e->cfg.kbps = 0;
         if (!e->cfg.fps) e->cfg.fps = 60;
         e->vpp_cfg = VA_INVALID_ID; e->vpp = VA_INVALID_ID; e->rgb = VA_INVALID_SURFACE; e->img.image_id = VA_INVALID_ID;
@@ -148,11 +177,34 @@ bvc_encoder *bvc_enc_open(const bvc_enc_config *cfg, char *err, size_t n) {
     return NULL;
 }
 
+static atomic_int av1_broke; /* AV1 stopped in the middle of a stream once. The next stream doesn't start with it again. */
+
+bvc_encoder *bvc_enc_best(const bvc_enc_config *cfg, uint32_t codecs, char *err, size_t n) {
+    static const struct { int codec, backend; } order[] = {
+#ifdef BVC_TEST_AV1
+        { BVC_AV1, BVC_SOFTWARE }, /* bvc_enc_open refuses it when bvc_test_soft is 0 */
+#endif
+        { BVC_AV1, BVC_VAAPI }, { BVC_AV1, BVC_NVENC }, { BVC_HEVC, BVC_VAAPI }, { BVC_HEVC, BVC_NVENC }, { BVC_H264, BVC_AUTO } };
+    bvc_enc_config c = *cfg;
+    fail(err, n, "no video format in common");
+    for (size_t i = 0; i < sizeof order / sizeof *order; i++) {
+        if (!(codecs >> order[i].codec & 1) || (order[i].codec == BVC_AV1 && atomic_load(&av1_broke))) continue;
+        if (cfg->backend && order[i].backend && order[i].backend != cfg->backend) continue;
+        c.codec = order[i].codec; c.backend = cfg->backend ? cfg->backend : order[i].backend; c.others = c.codec == BVC_AV1 ? codecs : 0;
+        bvc_encoder *e = bvc_enc_open(&c, err, n);
+        if (e) return e;
+    }
+    return NULL;
+}
+
 const char *bvc_enc_name(const bvc_encoder *e) { return e->ctx->codec->name; }
 
-static int encode(bvc_encoder *e, int64_t pts, int key, bvc_packet *out) {
+static int encode_once(bvc_encoder *e, int64_t pts, int key, bvc_packet *out) {
     AVFrame *f = e->frame;
     if (!f->buf[0]) return -1;
+#ifdef BVC_TEST_AV1
+    if (e->cfg.codec == BVC_AV1 && bvc_test_break && !--bvc_test_break) return -1;
+#endif
     f->pts = pts;
     key |= e->opened_key;
     f->pict_type = key ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
@@ -160,8 +212,36 @@ static int encode(bvc_encoder *e, int64_t pts, int key, bvc_packet *out) {
     f->colorspace = AVCOL_SPC_BT709; f->color_range = AVCOL_RANGE_MPEG;
     av_packet_unref(e->pkt);
     if (avcodec_send_frame(e->ctx, f) < 0 || avcodec_receive_packet(e->ctx, e->pkt) < 0) return -1;
+    /* What a viewer would refuse isn't sent: the caller goes on in another format. */
+    if (e->cfg.codec == BVC_AV1 && bv_av1_check(&e->av1, e->pkt->data, (size_t)e->pkt->size, (uint32_t)e->cfg.width, (uint32_t)e->cfg.height) != BV_AV1_OK) return -1;
     e->opened_key = 0;
-    *out = (bvc_packet){ e->pkt->data, (size_t)e->pkt->size, pts, !!(e->pkt->flags & AV_PKT_FLAG_KEY) };
+    *out = (bvc_packet){ e->pkt->data, (size_t)e->pkt->size, pts, !!(e->pkt->flags & AV_PKT_FLAG_KEY), 1u << e->cfg.codec };
+    return 0;
+}
+
+/* When AV1 stops working, the same picture goes out as a key frame in HEVC or H.264, and the stream carries on. */
+static int encode(bvc_encoder *e, int64_t pts, int key, bvc_packet *out) {
+    if (!e->frame->buf[0]) return -1;
+    if (encode_once(e, pts, key, out) == 0) return 0;
+    if (e->cfg.codec != BVC_AV1) return -1;
+    for (int c = BVC_HEVC; c >= BVC_H264; c--) {
+        if (!(e->cfg.others >> c & 1)) continue;
+        e->cfg.codec = c;
+        if (open_ctx(e, NULL, 0) == 0 && encode_once(e, pts, 1, out) == 0) { atomic_store(&av1_broke, 1); return 0; }
+    }
+    if (e->cfg.others) atomic_store(&av1_broke, 1);
+    e->cfg.codec = BVC_AV1; e->dead = 1;
+    return -1;
+}
+
+/* The device itself may be gone, after a GPU reset for example. Becomes a new encoder without AV1, on any device. */
+static int renew(bvc_encoder *e) {
+    if (!e->dead || !e->cfg.others) return -1;
+    bvc_enc_config c = e->cfg; c.backend = BVC_AUTO;
+    bvc_encoder *n = bvc_enc_best(&c, c.others & ~(1u << BVC_AV1), NULL, 0);
+    if (!n) return -1;
+    bvc_encoder old = *e; *e = *n; *n = old;
+    bvc_enc_close(n);
     return 0;
 }
 
@@ -254,7 +334,7 @@ static const uint8_t *turn(bvc_encoder *e, const uint8_t *px, int stride, int w,
     return e->turned;
 }
 
-int bvc_enc_pixels(bvc_encoder *e, const uint8_t *px, int stride, int w, int h,
+static int enc_pixels(bvc_encoder *e, const uint8_t *px, int stride, int w, int h,
                    const bvc_rect *d, int nd, int64_t pts, int key, bvc_packet *out) {
     if (w <= 0 || h <= 0 || stride < w * 4) return -1;
     if (e->backend == BVC_VAAPI) {
@@ -285,7 +365,13 @@ int bvc_enc_pixels(bvc_encoder *e, const uint8_t *px, int stride, int w, int h,
     return encode(e, pts, key, out);
 }
 
-int bvc_enc_dmabuf(bvc_encoder *e, const bvc_dmabuf *b, int64_t pts, int key, bvc_packet *out) {
+int bvc_enc_pixels(bvc_encoder *e, const uint8_t *px, int stride, int w, int h,
+                   const bvc_rect *d, int nd, int64_t pts, int key, bvc_packet *out) {
+    if (enc_pixels(e, px, stride, w, h, d, nd, pts, key, out) == 0) return 0;
+    return renew(e) < 0 ? -1 : enc_pixels(e, px, stride, w, h, NULL, 0, pts, 1, out);
+}
+
+static int enc_dmabuf(bvc_encoder *e, const bvc_dmabuf *b, int64_t pts, int key, bvc_packet *out) {
     if (e->backend != BVC_VAAPI || b->planes < 1 || b->planes > 4) return -1;
     VADRMPRIMESurfaceDescriptor s = { .fourcc = b->fourcc == 0x34325258 /* XR24 */ ? VA_FOURCC_BGRX :
                                                 b->fourcc == 0x34325241 /* AR24 */ ? VA_FOURCC_BGRA :
@@ -322,6 +408,11 @@ int bvc_enc_dmabuf(bvc_encoder *e, const bvc_dmabuf *b, int64_t pts, int key, bv
     return r < 0 ? -1 : encode(e, pts, key, out);
 }
 
+int bvc_enc_dmabuf(bvc_encoder *e, const bvc_dmabuf *b, int64_t pts, int key, bvc_packet *out) {
+    if (enc_dmabuf(e, b, pts, key, out) == 0) return 0;
+    return renew(e) < 0 ? -1 : enc_dmabuf(e, b, pts, 1, out);
+}
+
 int bvc_enc_repeat(bvc_encoder *e, int64_t pts, int key, bvc_packet *out) { return encode(e, pts, key, out); }
 
 int bvc_enc_set_rate(bvc_encoder *e, int kbps, int quality) {
@@ -344,7 +435,7 @@ void bvc_enc_close(bvc_encoder *e) {
         if (e->vpp_cfg != VA_INVALID_ID) vaDestroyConfig(e->va, e->vpp_cfg);
     }
     av_buffer_unref(&e->pool); av_buffer_unref(&e->dev);
-    free(e->turned); free(e);
+    free(e->turned); free(e->node); free(e);
 }
 
 /* ---------------------------------------------------------------- decoder */
@@ -357,6 +448,8 @@ struct bvc_decoder {
     struct SwsContext *sws; int sws_w, sws_h;
     int want_key;
     int64_t limit;              /* pixels in one picture */
+    uint32_t w, h;              /* the size announced */
+    int codec; bv_av1 av1;
     atomic_llong held;          /* bytes of software pictures not yet given back */
 };
 
@@ -398,9 +491,11 @@ static enum AVPixelFormat pick_format(AVCodecContext *c, const enum AVPixelForma
 
 bvc_decoder *bvc_dec_open(int codec, int backend, const char *node, char *err, size_t n) {
     bvc_decoder *d = calloc(1, sizeof *d);
-    const AVCodec *c = avcodec_find_decoder(codec == BVC_HEVC ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
+    const AVCodec *c = avcodec_find_decoder_by_name(codec == BVC_AV1 ? "av1" : codec == BVC_HEVC ? "hevc" : codec == BVC_H264 ? "h264" : "");
     if (!d || !c) { free(d); fail(err, n, "no decoder in this build"); return NULL; }
     int r = 0;
+    d->codec = codec;
+    if (codec == BVC_AV1) backend = BVC_VAAPI; /* FFmpeg's own AV1 decoder needs a GPU */
     if (backend != BVC_SOFTWARE) {
         r = have_va() ? 0 : AVERROR(ENOSYS);
         if (r == 0) r = av_hwdevice_ctx_create(&d->dev, AV_HWDEVICE_TYPE_VAAPI, node ? node : DEFAULT_NODE, NULL, 0);
@@ -426,6 +521,16 @@ bvc_decoder *bvc_dec_open(int codec, int backend, const char *node, char *err, s
 void bvc_dec_expect(bvc_decoder *d, uint32_t w, uint32_t h) {
     int64_t n = w && h && w <= 16384 && h <= 16384 ? ALIGNED(w) * ALIGNED(h) : 0;
     d->ctx->max_pixels = d->limit = n > 0 && n < MOST_PIXELS ? n : MOST_PIXELS;
+    d->w = w; d->h = h;
+}
+
+int bvc_dec_av1(const char *node) {
+    bvc_decoder *d = bvc_dec_open(BVC_AV1, BVC_VAAPI, node, NULL, 0); bvc_frame f; int ok = 0;
+    if (!d) return 0;
+    bvc_dec_expect(d, BV_AV1_PROBE_W, BV_AV1_PROBE_H);
+    ok = bvc_dec_packet(d, bv_av1_probe, sizeof bv_av1_probe, 0, &f) == 1 && bvc_dec_is_hw(d);
+    bvc_dec_close(d);
+    return ok;
 }
 
 int bvc_dec_is_hw(const bvc_decoder *d) { return d->cur->format == AV_PIX_FMT_VAAPI; }
@@ -437,7 +542,9 @@ static void describe(const AVFrame *f, bvc_frame *o) {
 }
 
 int bvc_dec_packet(bvc_decoder *d, const uint8_t *data, size_t size, int64_t pts, bvc_frame *out) {
-    if (!size || size > 64u << 20 || av_new_packet(d->pkt, (int)size) < 0) return -1;
+    if (!size || size > 64u << 20) return -1;
+    if (d->codec == BVC_AV1 && bv_av1_check(&d->av1, data, size, d->w, d->h) != BV_AV1_OK) { d->want_key = 1; return -1; }
+    if (av_new_packet(d->pkt, (int)size) < 0) return -1;
     memcpy(d->pkt->data, data, size);
     d->pkt->pts = pts;
     int r = avcodec_send_packet(d->ctx, d->pkt), got = 0, bad = r < 0;
@@ -449,9 +556,11 @@ int bvc_dec_packet(bvc_decoder *d, const uint8_t *data, size_t size, int64_t pts
         }
         av_frame_unref(d->cur); av_frame_move_ref(d->cur, d->next); got = 1;
     }
-    if (bad) { d->want_key = 1; return -1; }
+    if (bad) { d->want_key = 1; memset(&d->av1, 0, sizeof d->av1); return -1; }
     if (!got) return 0;
     memset(out, 0, sizeof *out);
+    /* AV1 encoders on some GPUs round the size up. Only the part that was announced is the picture. */
+    if (d->codec == BVC_AV1) { d->cur->width = (int)(d->w & ~1u) < d->cur->width ? (int)(d->w & ~1u) : d->cur->width; d->cur->height = (int)(d->h & ~1u) < d->cur->height ? (int)(d->h & ~1u) : d->cur->height; }
     describe(d->cur, out);
     if (d->cur->format != AV_PIX_FMT_VAAPI) {
         for (int i = 0; i < 3; i++) { out->plane[i] = d->cur->data[i]; out->stride[i] = d->cur->linesize[i]; }

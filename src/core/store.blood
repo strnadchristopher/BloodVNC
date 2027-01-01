@@ -70,6 +70,23 @@ pub fn device_key(dir: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, Sodium
     k
 }
 
+/// Each end of a session has its own AV1 setting. Both must be on before AV1 is used.
+pub enum End { Share, View }
+
+priv fn av1_file(dir: str, end: End) -> str { match end { .Share => "$dir/av1.share", .View => "$dir/av1.view" } }
+
+/// Off until someone turns it on, and off when that can't be found out.
+pub fn av1_on(dir: str, end: End) -> bool needs { std.sys.Fs } {
+    let text = try { whole_file(av1_file(dir, end))? } catch { _ => return false }
+    text == "on\n"
+}
+
+pub fn av1_set(dir: str, end: End, on: bool) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lock = hold(dir)?
+    defer std.sys.Fs.Lock.release(move lock)
+    put_file(av1_file(dir, end), std.bytes.of_str(if on { "on\n" } else { "off\n" }))?
+}
+
 priv fn known_in(text: str) -> Vec<Known> {
     let out: Vec<Known> = []
     for line in text.split("\n") {

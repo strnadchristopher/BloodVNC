@@ -56,7 +56,7 @@ struct Stream {
   Com<ID3D11RenderTargetView> canvas_rtv, y_rtv, uv_rtv;
   Output outs[kMaxOutputs];
   int count = 0;
-  bool open = false, dirty = false, resized = false, no_hardware = false;
+  bool open = false, dirty = false, resized = false, no_hardware = false, no_av1 = false;
   Encoder enc;
   uint32_t w = 0, h = 0, fps = 60, kbps = 0;
   uint64_t id = 0, captured = 0, last_sent = 0;
@@ -211,7 +211,7 @@ HRESULT encoder_open(Stream *s) {
   s->y_rtv.reset(); s->uv_rtv.reset(); s->nv12.reset(); s->y.reset(); s->uv.reset(); s->y_read.reset(); s->uv_read.reset();
   wchar_t v[2];
   bool cpu = s->no_hardware || GetEnvironmentVariableW(L"BLOODVNC_SOFTWARE_ENCODE", v, 2);
-  if (s->enc.open(s->dev.p, s->w, s->h, s->fps, s->kbps, !cpu) < 0) return E_NOTIMPL;
+  if (s->enc.open(s->dev.p, s->w, s->h, s->fps, s->kbps, !cpu, (s->cfg.codecs & BV_CODEC_AV1) && !s->no_av1) < 0) return E_NOTIMPL;
   HRESULT hr;
   if (s->enc.hardware()) {
     hr = texture(s, s->w, s->h, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, false, s->nv12);
@@ -222,7 +222,8 @@ HRESULT encoder_open(Stream *s) {
     r.Format = DXGI_FORMAT_R8G8_UNORM;
     if (SUCCEEDED(hr)) hr = s->dev->CreateRenderTargetView(s->nv12.p, &r, s->uv_rtv.out());
     if (SUCCEEDED(hr)) return hr;
-    s->no_hardware = true; // an old GPU that can't draw into NV12
+    if (s->enc.codec() == BV_CODEC_AV1) s->no_av1 = true;
+    else s->no_hardware = true; // an old GPU that can't draw into NV12
     return encoder_open(s);
   }
   hr = texture(s, s->w, s->h, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET, false, s->y);
@@ -716,7 +717,8 @@ extern "C" int32_t bv_host_stream_next(uint64_t h, uint32_t timeout_ms, bv_frame
     if (r <= 0) {
       s->id--;
       InterlockedExchange(&s->want_key, 1);
-      if (r < 0 && s->enc.hardware()) s->no_hardware = true; // carry on with the CPU encoder
+      if (r < 0 && s->enc.codec() == BV_CODEC_AV1) s->no_av1 = true; // H.264 on the same GPU next
+      else if (r < 0 && s->enc.hardware()) s->no_hardware = true; // carry on with the CPU encoder
       else if (r < 0) return r;
       if (r < 0 && FAILED(encoder_open(s))) return BV_E_FAIL;
       if (!left()) return 0;
@@ -727,7 +729,7 @@ extern "C" int32_t bv_host_stream_next(uint64_t h, uint32_t timeout_ms, bv_frame
     s->pending_len = r;
     bv_frame f = {};
     f.id = s->id; f.capture_ns = s->captured; f.encode_ns = bvw_now_ns() - t0;
-    f.width = s->w; f.height = s->h; f.codec = BV_CODEC_H264;
+    f.width = s->w; f.height = s->h; f.codec = s->enc.codec();
     f.flags = s->enc.is_key() ? BV_FRAME_KEY | (s->resized ? BV_FRAME_RESIZED : 0) : 0;
     f.ref_id_lo = s->enc.is_key() ? 0 : (uint32_t)(s->id - 1);
     s->resized = false;

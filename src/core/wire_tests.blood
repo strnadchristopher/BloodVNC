@@ -322,3 +322,11 @@ test "a repair wait stays calculable for the longest round trip a host can fake"
     let r = find_gaps(mut a, 1_000_000_000, 3_600_000_000_000)
     assert !r.hopeless
 }
+
+test "a viewer asks without AV1 before it goes back to its first choice" {
+    assert first_codecs(7) == 7 && next_codecs(7, 7) == 3 && next_codecs(7, 3) == 7
+    // H.264 first, then everything, then everything but AV1.
+    assert first_codecs(263) == 5 && next_codecs(263, 5) == 7 && next_codecs(263, 7) == 3 && next_codecs(263, 3) == 5
+    // Without AV1 nothing changed.
+    assert next_codecs(3, 3) == 3 && next_codecs(259, 1) == 3 && next_codecs(259, 3) == 1 && next_codecs(1, 1) == 1
+}

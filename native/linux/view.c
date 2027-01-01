@@ -140,11 +140,18 @@ static void show_planes(const bvc_frame *f) {
 static int current(int on) { return SDL_GL_MakeCurrent(V.win, on ? V.gl : NULL); }
 static void wake(void) { SDL_Event e = { .type = V.wake }; SDL_PushEvent(&e); }
 
-API int32_t bv_view_codecs(void) { return BV_CODEC_H264 | BV_CODEC_HEVC; }
+/* AV1 is only offered where the GPU decoded a test picture, and no longer once it keeps failing on real ones. */
+static atomic_int av1 = -1, av1_allowed; static int av1_fails;
+API void bv_view_allow_av1(int32_t on) { atomic_store(&av1_allowed, on == 1); }
+API int32_t bv_view_codecs(void) {
+  int a = atomic_load(&av1_allowed) ? atomic_load(&av1) : 0;
+  if (a < 0) { a = bvc_dec_av1(NULL); atomic_store(&av1, a); }
+  return BV_CODEC_H264 | BV_CODEC_HEVC | (a ? BV_CODEC_AV1 : 0);
+}
 
 API int32_t bv_view_open(const bv_view_config *cfg, const uint8_t *title, size_t len, uint64_t *view) {
   if (V.win) return bv_set_error(BV_E_FAIL, "one window per process");
-  if (cfg->codec && cfg->codec != BV_CODEC_H264 && cfg->codec != BV_CODEC_HEVC) return bv_set_error(BV_E_UNSUPPORTED, "this machine decodes H.264 and HEVC");
+  if (cfg->codec && !(cfg->codec & (BV_CODEC_H264 | BV_CODEC_HEVC | BV_CODEC_AV1))) return bv_set_error(BV_E_UNSUPPORTED, "unknown video format");
   char t[256]; size_t n = len < 255 ? len : 255; memcpy(t, title, n); t[n] = 0;
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11"); SDL_SetHint(SDL_HINT_APP_ID, "bloodvnc"); SDL_SetHint(SDL_HINT_APP_NAME, "BloodVNC");
   SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_SCALE_TO_DISPLAY, "0"); SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -203,15 +210,20 @@ API int32_t bv_view_submit(uint64_t v, const bv_frame *info, const uint8_t *data
   uint64_t t0 = bv_now(); bvc_frame f; int32_t r = 0;
   pthread_mutex_lock(&V.lock);
   if (!live(v)) { pthread_mutex_unlock(&V.lock); return bv_set_error(BV_E_GONE, "the window is closed"); }
+  if (info->codec != BV_CODEC_H264 && !(bv_view_codecs() & (int)info->codec)) { pthread_mutex_unlock(&V.lock); return bv_set_error(BV_E_UNSUPPORTED, "this machine doesn't decode that video format"); }
   if (!V.dec || V.codec != (int)info->codec) {
     char err[200] = "";
     bvc_dec_close(V.dec); V.codec = (int)info->codec;
-    V.dec = bvc_dec_open(V.codec == BV_CODEC_HEVC ? BVC_HEVC : BVC_H264, BVC_AUTO, NULL, err, sizeof err);
+    V.dec = bvc_dec_open(V.codec == BV_CODEC_AV1 ? BVC_AV1 : V.codec == BV_CODEC_HEVC ? BVC_HEVC : BVC_H264, BVC_AUTO, NULL, err, sizeof err);
     if (!V.dec) { pthread_mutex_unlock(&V.lock); return bv_set_error(BV_E_UNSUPPORTED, "%s", err); }
   }
   bvc_dec_expect(V.dec, info->width, info->height);
   int got = bvc_dec_packet(V.dec, data, len, (int64_t)info->id, &f);
   V.st.decode_ns = bv_now() - t0;
+  if (info->codec == BV_CODEC_AV1) {
+    if (got > 0) av1_fails = 0;
+    else if (info->flags & BV_FRAME_KEY && ++av1_fails == 3) atomic_store(&av1, 0); /* the core then asks for HEVC or H.264 */
+  }
   if (got < 0) { V.st.dropped++; r = BV_E_AGAIN; }
   else if (got > 0 && current(1)) {
     int hw = show_dmabuf(&f);

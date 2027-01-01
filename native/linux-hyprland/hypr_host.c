@@ -175,7 +175,7 @@ typedef struct {
   /* video */
   pthread_mutex_t mu; conn c; capture cap; int ev; char evbuf[4096]; size_t evn; int stale;
   struct gbm_device *gbm; int drm; struct { struct gbm_bo *bo; struct wl_buffer *buf; bvc_dmabuf dma; } b[2]; int cur; uint8_t *shm; /* b[cur] is the one to capture into; shm uses only b[0] */ size_t shm_len; int linear, use_shm;
-  uint32_t w, h, ew, eh; bvc_encoder *enc; int codec, resized, encoded;
+  uint32_t w, h, ew, eh; bvc_encoder *enc; int resized, encoded;
   bvc_packet pend; int has_pend; bv_frame info; uint64_t frame_id, last_ns; int backoff;
   atomic_int want_key, want_kbps, max_fps; int kbps;
   /* borrowed output */
@@ -425,14 +425,11 @@ static int buffers_alloc(stream *s) {
   return s->b[0].buf ? 0 : -1;
 }
 static int enc_open(stream *s) {
-  int order[2] = { BVC_HEVC, BVC_H264 }; char err[160] = "no codec in common", node[64]; char *rn = s->drm >= 0 ? drmGetRenderDeviceNameFromFd(s->drm) : NULL;
+  char err[160] = "", node[64]; char *rn = s->drm >= 0 ? drmGetRenderDeviceNameFromFd(s->drm) : NULL;
   snprintf(node, sizeof node, "%s", rn ? rn : "/dev/dri/renderD128"); free(rn);
-  for (int hw = 1; hw >= 0 && !s->enc; hw--) for (int i = 0; i < 2 && !s->enc; i++) {
-    if (!(s->cfg.codecs & (order[i] == BVC_HEVC ? BV_CODEC_HEVC : BV_CODEC_H264)) || (!hw && !s->use_shm)) continue;
-    bvc_enc_config c = { .codec = order[i], .backend = s->use_shm ? (hw ? BVC_AUTO : BVC_SOFTWARE) : BVC_VAAPI, .width = (int)s->ew, .height = (int)s->eh,
-      .fps = s->max_fps ? s->max_fps : 60, .kbps = s->kbps, .render_node = node };
-    if ((s->enc = bvc_enc_open(&c, err, sizeof err))) s->codec = order[i];
-  }
+  bvc_enc_config c = { .backend = s->use_shm ? BVC_AUTO : BVC_VAAPI, .width = (int)s->ew, .height = (int)s->eh,
+    .fps = s->max_fps ? s->max_fps : 60, .kbps = s->kbps, .render_node = node };
+  s->enc = bvc_enc_best(&c, s->cfg.codecs, err, sizeof err);
   return s->enc ? 0 : bv_set_error(BV_E_UNSUPPORTED, "no video encoder: %.150s", err);
 }
 static void capture_close(stream *s) { buffers_free(s); conn_close(&s->c); memset(&s->cap, 0, sizeof s->cap); }
@@ -489,7 +486,7 @@ static int32_t emit(stream *s, bv_frame *info, uint8_t *buf, size_t cap) {
   memcpy(buf, s->pend.data, s->pend.size); s->has_pend = 0;
   uint64_t id = ++s->frame_id;
   *info = (bv_frame){ .id = id, .capture_ns = s->info.capture_ns, .encode_ns = s->info.encode_ns, .width = s->ew, .height = s->eh,
-    .codec = s->codec == BVC_HEVC ? BV_CODEC_HEVC : BV_CODEC_H264, .flags = s->pend.key ? BV_FRAME_KEY : 0, .ref_id_lo = s->pend.key ? 0 : (uint32_t)(id - 1) };
+    .codec = s->pend.codec, .flags = s->pend.key ? BV_FRAME_KEY : 0, .ref_id_lo = s->pend.key ? 0 : (uint32_t)(id - 1) };
   if (s->pend.key && s->resized) { if (id > 1) info->flags |= BV_FRAME_RESIZED; s->resized = 0; }
   return (int32_t)s->pend.size;
 }

@@ -4,6 +4,7 @@
 #include <strmif.h>
 #include <wmcodecdsp.h>
 #include <stdlib.h>
+#include <initializer_list>
 
 static HRESULT set_u32(ICodecAPI *a, const GUID &k, uint32_t v) {
   VARIANT x = {};
@@ -28,7 +29,7 @@ void Encoder::close() {
   }
   if (api_) { api_->Release(); api_ = nullptr; }
   events_.reset(); mft_.reset(); manager_.reset();
-  hw_ = false; need_input_ = have_output_ = 0; header_len_ = 0;
+  hw_ = false; need_input_ = have_output_ = 0; header_len_ = 0; av1_ = {};
 }
 
 HRESULT Encoder::configure(ID3D11Device *device, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps) {
@@ -71,9 +72,10 @@ HRESULT Encoder::configure(ID3D11Device *device, uint32_t w, uint32_t h, uint32_
     t->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
     t->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
   };
-  common(out.p, MFVideoFormat_H264);
+  bool av1 = codec_ == BV_CODEC_AV1;
+  common(out.p, av1 ? MFVideoFormat_AV1 : MFVideoFormat_H264);
   out->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
-  out->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High);
+  out->SetUINT32(MF_MT_MPEG2_PROFILE, av1 ? (UINT32)eAVEncAV1VProfile_Main_420_8 : (UINT32)eAVEncH264VProfile_High);
   hr = mft_->SetOutputType(0, out.p, 0);
   if (FAILED(hr)) return hr;
   hr = mf->CreateMediaType(in.out());
@@ -93,14 +95,16 @@ HRESULT Encoder::configure(ID3D11Device *device, uint32_t w, uint32_t h, uint32_
   return hr;
 }
 
-int32_t Encoder::open(ID3D11Device *device, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, bool allow_hardware) {
+int32_t Encoder::open(ID3D11Device *device, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps, bool allow_hardware, bool av1) {
   close();
   const MfApi *mf = bvw_mf();
   if (!mf) return bvw_fail(BV_E_UNSUPPORTED, "Media Foundation is not installed on this Windows");
   w_ = w; h_ = h; fps_ = fps;
   HRESULT hr = E_FAIL;
-  if (allow_hardware) {
-    MFT_REGISTER_TYPE_INFO out = {MFMediaType_Video, MFVideoFormat_H264};
+  for (uint32_t c : {BV_CODEC_AV1, BV_CODEC_H264}) {
+    if (!allow_hardware || (c == BV_CODEC_AV1 && !av1)) continue;
+    codec_ = c;
+    MFT_REGISTER_TYPE_INFO out = {MFMediaType_Video, c == BV_CODEC_AV1 ? MFVideoFormat_AV1 : MFVideoFormat_H264};
     IMFActivate **list = nullptr;
     UINT32 n = 0;
     mf->TEnumEx(MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, nullptr, &out, &list, &n);
@@ -116,6 +120,7 @@ int32_t Encoder::open(ID3D11Device *device, uint32_t w, uint32_t h, uint32_t fps
     if (list) CoTaskMemFree(list);
     if (ok) return 0;
   }
+  codec_ = BV_CODEC_H264;
   hr = CoCreateInstance(CLSID_CMSH264EncoderMFT, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IMFTransform), (void **)mft_.out());
   if (SUCCEEDED(hr)) hr = configure(device, w, h, fps, kbps);
   if (FAILED(hr)) { close(); return bvw_fail(BV_E_UNSUPPORTED, "no working H.264 encoder", hr); }
@@ -185,6 +190,17 @@ int32_t Encoder::take_output() {
     hr = s->ConvertToContiguousBuffer(m.out());
     if (SUCCEEDED(hr)) hr = m->Lock(&p, nullptr, &len);
     if (FAILED(hr)) return bvw_fail(BV_E_FAIL, "encoded picture has no data", hr);
+    if (codec_ == BV_CODEC_AV1) { // what viewers would refuse isn't sent; the host then goes on with H.264
+      bool good = bv_av1_check(&av1_, p, len, w_, h_) == BV_AV1_OK;
+      key_ = false;
+      const uint8_t *q;
+      size_t n, at = 0;
+      while (good && at < len) if (bv_av1_unit(p, len, &at, &q, &n) == 1) key_ = true;
+      if (good && len > cap_) { free(buf_); cap_ = (size_t)len * 2; buf_ = (uint8_t *)malloc(cap_); if (!buf_) cap_ = 0; }
+      if (good && buf_) memcpy(buf_, p, len);
+      m->Unlock();
+      return good && buf_ ? (int32_t)len : bvw_fail(BV_E_FAIL, "the GPU's AV1 isn't usable for live video");
+    }
     UINT32 clean = 0;
     s->GetUINT32(MFSampleExtension_CleanPoint, &clean);
     bool sps = false;

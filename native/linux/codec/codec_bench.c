@@ -31,7 +31,8 @@ int main(int argc, char **argv) {
     int kbps = argc > 4 ? atoi(argv[4]) : 0, q = argc > 5 ? atoi(argv[5]) : 0, bad = 0;
     struct { const char *n; int codec, be, dma; } T[] = {
         { "h264 vaapi dmabuf", 0, BVC_VAAPI, 1 }, { "hevc vaapi dmabuf", 1, BVC_VAAPI, 1 },
-        { "h264 vaapi pixels", 0, BVC_VAAPI, 0 }, { "hevc vaapi pixels", 1, BVC_VAAPI, 0 }, { "h264 software", 0, BVC_SOFTWARE, 0 } };
+        { "h264 vaapi pixels", 0, BVC_VAAPI, 0 }, { "hevc vaapi pixels", 1, BVC_VAAPI, 0 }, { "h264 software", 0, BVC_SOFTWARE, 0 },
+        { "av1 vaapi dmabuf", 2, BVC_VAAPI, 1 }, { "av1 nvenc pixels", 2, BVC_NVENC, 0 }, { "av1 cpu, for tests", 2, BVC_SOFTWARE, 0 } };
     int gfd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
     struct gbm_device *g = gfd >= 0 ? gbm_create_device(gfd) : NULL;
     for (unsigned i = 0; i < sizeof T / sizeof *T; i++) {
@@ -39,6 +40,8 @@ int main(int argc, char **argv) {
         bvc_encoder *e = bvc_enc_open(&(bvc_enc_config){ .codec = T[i].codec, .backend = T[i].be, .width = W, .height = H, .fps = 60, .kbps = kbps, .quality = q }, err, sizeof err);
         if (!e) { printf("%-18s unavailable: %s\n", T[i].n, err); continue; }
         bvc_decoder *d = bvc_dec_open(T[i].codec, T[i].be == BVC_SOFTWARE ? BVC_SOFTWARE : BVC_AUTO, NULL, err, sizeof err);
+        if (!d) { printf("%-18s no decoder: %s\n", T[i].n, err); bvc_enc_close(e); continue; }
+        bvc_dec_expect(d, W, H);
         struct gbm_bo *bo = T[i].dma && g ? gbm_bo_create(g, W, H, GBM_FORMAT_XRGB8888, GBM_BO_USE_RENDERING) : NULL;
         uint32_t *px = malloc((size_t)W * H * 4);
         double *te = calloc(N, sizeof(double)), *td = calloc(N, sizeof(double)), se = 0, bytes = 0, c = 0; long cnt = 0; int shown = 0, hw = 0, keys = 0;

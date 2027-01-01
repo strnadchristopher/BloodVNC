@@ -79,6 +79,7 @@ struct View {
   SRWLOCK dec_lock = SRWLOCK_INIT;
   Decoder decoder;
   bool tried_software = false, need_key = true;
+  int av1_fails = 0;
   uint32_t dec_w = 0, dec_h = 0;
   SRWLOCK gpu = SRWLOCK_INIT;
   Com<ID3D11Device> dev;
@@ -849,6 +850,12 @@ void destroy(View *v) {
 int32_t open_decoder(View *v, const bv_frame *f) {
   v->need_key = true;
   int32_t r = BV_E_UNSUPPORTED;
+  if (f->codec == BV_CODEC_AV1) { // never on the CPU: the host has HEVC or H.264, which cost less there
+    r = v->decoder.open(f->codec, f->width, f->height, v->dev.p, true);
+    if (r < 0) bvw_av1_failed();
+    v->dec_w = f->width; v->dec_h = f->height; v->codec = f->codec;
+    return r;
+  }
   if (!v->tried_software && !env_on(L"BLOODVNC_SOFTWARE_DECODE")) r = v->decoder.open(f->codec, f->width, f->height, v->dev.p, true);
   if (r < 0) { v->tried_software = true; r = v->decoder.open(f->codec, f->width, f->height, nullptr, false); }
   v->dec_w = f->width; v->dec_h = f->height; v->codec = f->codec;
@@ -935,6 +942,7 @@ extern "C" int32_t bv_view_submit(uint64_t view, const bv_frame *f, const uint8_
   if (!f || !data || !f->width || !f->height || f->width > 16384 || f->height > 16384) return bvw_fail(BV_E_INVALID, "bad frame");
   uint64_t t0 = bvw_now_ns();
   Lock dl(v->dec_lock);
+  if (f->codec == BV_CODEC_AV1 && !(bvw_decoder_codecs() & BV_CODEC_AV1)) return bvw_fail(BV_E_UNSUPPORTED, "this PC doesn't decode AV1");
   if (!v->decoder.ready() || v->codec != f->codec || v->dec_w != f->width || v->dec_h != f->height) {
     if (!(f->flags & BV_FRAME_KEY)) return BV_E_AGAIN;
     int32_t r = open_decoder(v, f);
@@ -943,6 +951,11 @@ extern "C" int32_t bv_view_submit(uint64_t view, const bv_frame *f, const uint8_
   if (v->need_key && !(f->flags & BV_FRAME_KEY)) return BV_E_AGAIN;
   Picture pic;
   int32_t got = v->decoder.decode(data, len, f->id, &pic);
+  if (f->codec == BV_CODEC_AV1) { // a picture held back is as bad as none
+    if (got > 0) v->av1_fails = 0;
+    else if (++v->av1_fails == 3) bvw_av1_failed(); // the core then asks for another format
+    if (got <= 0) { v->decoder.close(); return BV_E_AGAIN; }
+  }
   if (got < 0 && v->decoder.hardware()) { // the GPU decoder failed: use the CPU from here on
     v->tried_software = true;
     v->decoder.close();

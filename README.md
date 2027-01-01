@@ -86,7 +86,7 @@ bloodvnc view ADDRESS --monitor ID     # one monitor, by its id from the list
 bloodvnc view ADDRESS --workspace 5    # Hyprland
 ```
 
-AV1 video is off by default. To try it, run `bloodvnc av1 share on` on the shared computer and `bloodvnc av1 view on` on the other. It's used only when both graphics cards can handle it. **Making AV1 on a graphics card is untested.** If AV1 stops working, BloodVNC goes back to HEVC or H.264, but we haven't shown that it does so when AV1 is only slow or looks bad.
+AV1 video is coming in the next release; 0.0.15 doesn't have it. It will be off by default. To try it then, run `bloodvnc av1 share on` on the shared computer and `bloodvnc av1 view on` on the other. It's used only when both graphics cards can handle it. **Making AV1 on a graphics card is untested.** If AV1 stops working, BloodVNC goes back to HEVC or H.264, but we haven't shown that it does so when AV1 is only slow or looks bad.
 
 If there's no answer, allow port 47820, TCP and UDP, through the firewall on the shared computer. Without UDP it uses TCP. BloodVNC refuses connections from public internet addresses.
 

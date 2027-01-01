@@ -33,6 +33,11 @@ struct Problem { text: str, code: u8 = 1 }
 
 priv fn say(text: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$text\n")? } catch { _ => {} } }
 
+/// The Windows service keeps its own settings and never takes this one over.
+priv fn av1_service_note() needs { std.sys.Stdio } {
+    if std.os.target() is .Windows { say("This doesn't apply to the BloodVNC Windows service. If you share through it, AV1 stays off.") }
+}
+
 priv fn number(s: str) -> u32 fails { Problem } {
     let n = try { std.num.parse_u64(s)? } catch { _ => fail Problem { text: "Not a number: $s" } }
     if n > 1_000_000 { fail Problem { text: "Too large: $s" } }
@@ -179,12 +184,14 @@ priv fn run(args: [str]) needs { std.sys.Host, std.os.Libc, std.tasks.Tasks, blo
         "av1" => {
             if args.len() == 1 {
                 for (name, end) in [("share", bloodvnc.core.End.Share), ("view", bloodvnc.core.End.View)] { say("$name ${if bloodvnc.core.av1_on(dir, end) { "on" } else { "off" }}") }
+                if bloodvnc.core.av1_on(dir, .Share) { av1_service_note() }
                 return
             }
             let usage = "Use: bloodvnc av1 share on|off, or bloodvnc av1 view on|off"
             if args.len() != 3 || (args[2] != "on" && args[2] != "off") { fail Problem { text: usage } }
             let end = match args[1] { "share" => bloodvnc.core.End.Share, "view" => bloodvnc.core.End.View, _ => fail Problem { text: usage } }
             try { bloodvnc.core.av1_set(dir, end, args[2] == "on")? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }
+            if args[1] == "share" && args[2] == "on" { av1_service_note() }
         }
         "code" => {
             let code = try { bloodvnc.core.pairing_open(dir)? } catch { _ => fail Problem { text: "Couldn't write to $dir" } }

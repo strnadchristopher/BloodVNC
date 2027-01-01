@@ -53,15 +53,8 @@ DWORD stop_and_wait(SC_HANDLE s) {
   return ERROR_TIMEOUT;
 }
 
-// Brings this person's device key and paired devices along, so the host keeps its identity.
-void copy_settings(const wchar_t *from) {
-  PWSTR base = nullptr;
-  if (FAILED(SHGetKnownFolderPath(FOLDERID_System, 0, nullptr, &base))) return;
-  wchar_t to[kPath], a[kPath], b[kPath];
-  swprintf(to, kPath, L"%ls\\config\\systemprofile\\AppData\\Local\\BloodVNC", base);
-  CoTaskMemFree(base);
-  // Inherits the system profile's access: LocalSystem and administrators only.
-  if (int e = SHCreateDirectoryExW(nullptr, to, nullptr); e && e != ERROR_ALREADY_EXISTS) return;
+void copy_files(const wchar_t *from, const wchar_t *to) {
+  wchar_t a[kPath], b[kPath];
   swprintf(a, kPath, L"%ls\\*", from);
   WIN32_FIND_DATAW f;
   HANDLE h = FindFirstFileW(a, &f);
@@ -74,6 +67,18 @@ void copy_settings(const wchar_t *from) {
       CopyFileW(a, b, TRUE); // never replaces what the service already has
   } while (FindNextFileW(h, &f));
   FindClose(h);
+}
+
+// Brings this person's device key and paired devices along, so the host keeps its identity.
+void copy_settings(const wchar_t *from) {
+  PWSTR base = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_System, 0, nullptr, &base))) return;
+  wchar_t to[kPath];
+  swprintf(to, kPath, L"%ls\\config\\systemprofile\\AppData\\Local\\BloodVNC", base);
+  CoTaskMemFree(base);
+  // Inherits the system profile's access: LocalSystem and administrators only.
+  if (int e = SHCreateDirectoryExW(nullptr, to, nullptr); e && e != ERROR_ALREADY_EXISTS) return;
+  copy_files(from, to);
 }
 
 DWORD install(const wchar_t *settings) {

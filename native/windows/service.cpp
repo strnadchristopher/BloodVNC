@@ -68,6 +68,8 @@ void copy_settings(const wchar_t *from) {
   if (h == INVALID_HANDLE_VALUE) return;
   do {
     if (f.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+    // The service would keep its own copy, so turning AV1 off later wouldn't reach it. It stays off there.
+    if (!_wcsnicmp(f.cFileName, L"av1.", 4)) continue;
     if (swprintf(a, kPath, L"%ls\\%ls", from, f.cFileName) > 0 && swprintf(b, kPath, L"%ls\\%ls", to, f.cFileName) > 0)
       CopyFileW(a, b, TRUE); // never replaces what the service already has
   } while (FindNextFileW(h, &f));

@@ -73,7 +73,7 @@ Relative moves are added up, never dropped. The viewer frees a captured mouse af
 
 The viewer says what it can decode, and the host picks the first of AV1, HEVC and H.264 that both ends handle in hardware. AV1 takes part only when it is turned on at both ends. H.264 can also be made on the CPU.
 
-- **AV1 is off by default.** `bloodvnc av1 share on` allows it on the computer that shares, `bloodvnc av1 view on` on the one that views, and `bloodvnc av1` shows both settings. They are kept in the data folder as `av1.share` and `av1.view`, and count from the next connection.
+- **AV1 is off by default.** `bloodvnc av1 share on` allows it on the computer that shares, `bloodvnc av1 view on` on the one that views, and `bloodvnc av1` shows both settings. They are kept in the data folder as `av1.share` and `av1.view`, and count from the next connection. The optional Windows service has a data folder of its own and doesn't take this setting over, so it shares without AV1.
 - With it off, a viewer never asks for AV1, doesn't try its GPU with it, and refuses AV1 pictures a host sends anyway. A host removes AV1 from what a viewer asks for before it picks an encoder. Both checks are in `src/core`, so they hold on every platform.
 - **AV1 encoding in hardware is untested.** It is written for VA-API and NVENC on Linux and for Media Foundation on Windows, but it hasn't run on a GPU that can do it. `tools/av1-check` tests one. A release never makes AV1 on the CPU. macOS offers no AV1 encoder.
 - With AV1 on, a viewer offers it only after its GPU has decoded a test picture at once. It never decodes AV1 on the CPU.

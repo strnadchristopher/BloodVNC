@@ -2,6 +2,7 @@
 # Builds and runs macOS native tests against build/native/libbvnative.a.
 #   run.sh            roundtrip only, no window
 #   run.sh live capture   named tests; these open a window for a few seconds without taking focus
+#   run.sh locks      Caps Lock and held modifiers; shows nothing and touches no real key
 set -eu
 cd "$(dirname "$0")/../../.."
 for t in "${@:-roundtrip}"; do

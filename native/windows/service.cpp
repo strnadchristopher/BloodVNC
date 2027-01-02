@@ -42,6 +42,13 @@ DWORD tool(const wchar_t *exe, const wchar_t *args) {
   return code;
 }
 
+// Only the rule for the service's own copy. Windows names the rules it makes for the portable app "bloodvnc",
+// and netsh ignores case, so the name alone would delete those too.
+void delete_rule(const wchar_t *exe) {
+  wchar_t args[kPath];
+  if (swprintf(args, kPath, L"advfirewall firewall delete rule name=BloodVNC program=\"%ls\"", exe) > 0) tool(L"netsh.exe", args);
+}
+
 DWORD stop_and_wait(SC_HANDLE s) {
   SERVICE_STATUS st;
   if (!ControlService(s, SERVICE_CONTROL_STOP, &st) && GetLastError() != ERROR_SERVICE_NOT_ACTIVE) return GetLastError();
@@ -107,7 +114,7 @@ DWORD install(const wchar_t *settings) {
     ChangeServiceConfig2W(s, SERVICE_CONFIG_FAILURE_ACTIONS, &f);
     // Let private and Tailscale addresses in, and nothing from the internet.
     wchar_t rule[kPath];
-    tool(L"netsh.exe", L"advfirewall firewall delete rule name=BloodVNC");
+    delete_rule(exe);
     swprintf(rule, kPath, L"advfirewall firewall add rule name=BloodVNC dir=in action=allow enable=yes profile=any program=\"%ls\" "
                           L"remoteip=LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48", exe);
     err = tool(L"netsh.exe", rule);
@@ -129,8 +136,8 @@ DWORD remove_service() {
     CloseServiceHandle(s);
   } else if (GetLastError() != ERROR_SERVICE_DOES_NOT_EXIST) err = GetLastError();
   CloseServiceHandle(m);
-  tool(L"netsh.exe", L"advfirewall firewall delete rule name=BloodVNC");
   if (program_files(dir) && swprintf(exe, kPath, L"%ls\\bloodvnc.exe", dir) > 0) {
+    delete_rule(exe);
     // Removing it from its own copy: Windows deletes the file at the next restart.
     if (!DeleteFileW(exe) && GetLastError() == ERROR_ACCESS_DENIED) MoveFileExW(exe, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
     if (!RemoveDirectoryW(dir)) MoveFileExW(dir, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);

@@ -117,7 +117,7 @@ pub fn get_inputs(data: [u8]) -> Vec<Input> {
     let r = std.bytes.Reader.new(data)
     while r.remaining() >= 20 {
         let i = Input { kind: r.u32_le() ?? 0, code: r.u32_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, value: r.i32_le() ?? 0, flags: 0 }
-        if i.kind >= 1 && i.kind <= 7 { out.push(sane(i)) }
+        if i.kind >= 1 && i.kind <= 8 { out.push(sane(i)) }
     }
     out
 }
@@ -134,7 +134,7 @@ pub fn get_inputs_flags(data: [u8]) -> Vec<Input> {
     let r = std.bytes.Reader.new(data)
     while r.remaining() >= 24 {
         let i = Input { kind: r.u32_le() ?? 0, code: r.u32_le() ?? 0, x: r.i32_le() ?? 0, y: r.i32_le() ?? 0, value: r.i32_le() ?? 0, flags: (r.u32_le() ?? 0) & 1 }
-        if i.kind >= 1 && i.kind <= 7 { out.push(sane(i)) }
+        if i.kind >= 1 && i.kind <= 8 { out.push(sane(i)) }
     }
     out
 }

@@ -429,6 +429,7 @@ void send_key(uint32_t hid, bool down) {
   i.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
   if (hid == 0x48) i.ki.wVk = VK_PAUSE; // has no single scan code
   else if (hid == 0x46) i.ki.wVk = VK_SNAPSHOT;
+  else if (hid == 0x53) i.ki.wVk = VK_NUMLOCK; // Windows reports it as extended but doesn't take it back that way
   else {
     uint32_t sc = bvw_scan_from_hid(hid);
     if (!sc) return;
@@ -469,6 +470,28 @@ void move_to(const RECT &r, int x, int y) {
   SendInput(1, &i, sizeof i);
   if (was) SetThreadDpiAwarenessContext(was);
 }
+
+// Caps Lock and Num Lock belong to everyone at this computer, so they go back to how they were when the viewer leaves.
+static const struct { int vk; uint32_t hid; } kLocks[] = {{VK_CAPITAL, 0x39}, {VK_NUMLOCK, 0x53}}; // in BV_LOCK_* order
+bool g_lock_on[2], g_lock_base[2], g_lock_used[2];
+uint64_t g_lock_at[2];
+
+bool lock_on(int i) { // g_ilock held
+  // Windows needs a moment to take in a key we sent. Until then our own count is right.
+  if (!g_lock_at[i] || GetTickCount64() - g_lock_at[i] > 300) g_lock_on[i] = GetKeyState(kLocks[i].vk) & 1;
+  if (!g_lock_used[i]) { g_lock_used[i] = true; g_lock_base[i] = g_lock_on[i]; }
+  return g_lock_on[i];
+}
+void lock_pressed(uint32_t hid) { // before each press that isn't a repeat
+  for (int i = 0; i < 2; i++) if (hid == kLocks[i].hid) { g_lock_on[i] = !lock_on(i); g_lock_at[i] = GetTickCount64(); }
+}
+void lock_set(int i, bool on) {
+  if (lock_on(i) == on) return;
+  uint32_t k = kLocks[i].hid;
+  if (g_keys[k]) { g_keys[k] = false; send_key(k, false); }
+  lock_pressed(k);
+  send_key(k, true); send_key(k, false);
+}
 void release_everything() { // g_ilock held
   bool mods = false, others = false;
   for (uint32_t k = 1; k < 256; k++) if (g_keys[k]) (k >= 0xe0 && k <= 0xe7 ? mods : others) = true;
@@ -478,6 +501,7 @@ void release_everything() { // g_ilock held
   for (uint32_t b = 1; b <= 5; b++) if (g_buttons >> b & 1) send_button(b, false);
   g_buttons = 0;
   g_rel_x = g_rel_y = 0;
+  for (int i = 0; i < 2; i++) if (g_lock_used[i]) { lock_set(i, g_lock_base[i]); g_lock_used[i] = false; }
 }
 
 // Windows keeps simulated keys down when the program that pressed them is killed. The next host lets them go.
@@ -822,6 +846,7 @@ extern "C" int32_t bv_host_input(uint64_t h, const bv_input *e, size_t count) {
           LockWorkStation();
           break;
         }
+        if (v.value && !g_keys[v.code]) lock_pressed(v.code);
         g_keys[v.code] = v.value != 0;
         send_key(v.code, v.value != 0);
         break;
@@ -841,6 +866,7 @@ extern "C" int32_t bv_host_input(uint64_t h, const bv_input *e, size_t count) {
         break;
       }
       case BV_IN_RELEASE_ALL: release_everything(); break;
+      case BV_IN_LOCKS: for (int i = 0; i < 2; i++) if (v.value >> i & 1) lock_set(i, v.code >> i & 1); break;
       case BV_IN_REL_MOVE: {
         g_rel_x += v.x; g_rel_y += v.y; // keep the fraction, or slow movement disappears
         INPUT in = {};

@@ -506,7 +506,7 @@ int32_t bv_portal_host_cursor(uint64_t id, uint32_t ms, uint64_t known, bv_curso
 }
 
 /* ---- input, through the same permission ---- */
-static uint8_t held[32], held_btn; /* bus_lock */
+static uint8_t held[32], held_btn; static bv_locks locks; /* bus_lock */
 /* KDE's portal (seen in 6.8) turns "one step" into a single pixel and flips the vertical direction of smooth scrolling. */
 static int is_kde(void) { static int k = -1; const char *d = getenv("XDG_CURRENT_DESKTOP"); if (k < 0) k = d && strstr(d, "KDE"); return k; }
 /* Waits for each answer: the portal handles calls on several threads, so events sent back to back can swap places. */
@@ -520,6 +520,7 @@ static void tell(const char *method, const char *types, ...) {
 static void key(uint32_t code, int down) {
   uint8_t bit = (uint8_t)(1 << (code & 7));
   if (!code || code > 255 || !!(held[code >> 3] & bit) == down) return;
+  if (down) bv_locks_pressed(&locks, code);
   held[code >> 3] ^= bit; tell("NotifyKeyboardKeycode", "iu", (int)code, (uint32_t)down);
 }
 static void button(uint32_t b, int down) {
@@ -553,7 +554,8 @@ int32_t bv_portal_host_input(uint64_t id, const bv_input *ev, size_t n) {
       int sym = e->code == '\n' || e->code == '\r' ? 0xff0d : e->code == '\t' ? 0xff09 : e->code < 0x100 ? (int)e->code : (int)(0x01000000 | e->code);
       tell("NotifyKeyboardKeysym", "iu", sym, 1u); tell("NotifyKeyboardKeysym", "iu", sym, 0u); break;
     }
-    case BV_IN_RELEASE_ALL: for (uint32_t k = 1; k < 256; k++) key(k, 0); for (uint32_t b = 1; b <= 5; b++) button(b, 0); break;
+    case BV_IN_RELEASE_ALL: for (uint32_t k = 1; k < 256; k++) key(k, 0); for (uint32_t b = 1; b <= 5; b++) button(b, 0); bv_locks_end(&locks, key); break;
+    case BV_IN_LOCKS: bv_locks_set(&locks, e->code, (uint32_t)e->value & 7, key); break;
     default: break;
     }
   }

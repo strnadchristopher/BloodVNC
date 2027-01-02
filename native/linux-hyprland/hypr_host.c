@@ -191,7 +191,7 @@ typedef struct {
 
 static stream *slots[8]; static pthread_mutex_t table = PTHREAD_MUTEX_INITIALIZER; static uint64_t next_id = 1;
 static atomic_int users[COUNT(slots)];
-static struct { pthread_mutex_t mu; conn c; struct zwp_virtual_keyboard_v1 *kb, *text; struct xkb_context *xkb; struct xkb_keymap *map; struct xkb_state *st; } in = { .mu = PTHREAD_MUTEX_INITIALIZER };
+static struct { pthread_mutex_t mu; conn c; struct zwp_virtual_keyboard_v1 *kb, *text; struct xkb_context *xkb; struct xkb_keymap *map; struct xkb_state *st; uint32_t locks[BV_LOCKS]; } in = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 static stream *hold(uint64_t id) {
   stream *s = NULL; pthread_mutex_lock(&table);
@@ -637,6 +637,10 @@ static void send_keymap(struct zwp_virtual_keyboard_v1 *kb, const char *txt) {
   if (fd >= 0) close(fd);
 }
 static void opt(const char *name, char *out, size_t cap) { char *r = ctl("j/getoption input:%s", name); js_str(r, "str", out, cap); if (!strcmp(out, "[[EMPTY]]")) *out = 0; free(r); }
+static void send_mods(void) {
+  zwp_virtual_keyboard_v1_modifiers(in.kb, xkb_state_serialize_mods(in.st, XKB_STATE_MODS_DEPRESSED), xkb_state_serialize_mods(in.st, XKB_STATE_MODS_LATCHED),
+    xkb_state_serialize_mods(in.st, XKB_STATE_MODS_LOCKED), xkb_state_serialize_layout(in.st, XKB_STATE_LAYOUT_EFFECTIVE));
+}
 static int32_t input_open(void) {
   if (in.c.d) return 0;
   char l[128], v[128], o[256], m[128], u[128];
@@ -649,6 +653,7 @@ static int32_t input_open(void) {
   if (!in.map) { conn_close(&in.c); return bv_set_error(BV_E_FAIL, "no keyboard layout"); }
   in.st = xkb_state_new(in.map); in.kb = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(in.c.vkbd, in.c.seat);
   char *t = xkb_keymap_get_as_string(in.map, XKB_KEYMAP_FORMAT_TEXT_V1); send_keymap(in.kb, t); free(t);
+  bv_lock_mods(in.map, in.locks); send_mods();
   return 0;
 }
 static void input_close(void) {
@@ -656,9 +661,7 @@ static void input_close(void) {
 }
 static void key(uint32_t code, int down) {
   zwp_virtual_keyboard_v1_key(in.kb, ms(), code, down ? 1 : 0);
-  if (xkb_state_update_key(in.st, code + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP))
-    zwp_virtual_keyboard_v1_modifiers(in.kb, xkb_state_serialize_mods(in.st, XKB_STATE_MODS_DEPRESSED), xkb_state_serialize_mods(in.st, XKB_STATE_MODS_LATCHED),
-      xkb_state_serialize_mods(in.st, XKB_STATE_MODS_LOCKED), xkb_state_serialize_layout(in.st, XKB_STATE_LAYOUT_EFFECTIVE));
+  if (xkb_state_update_key(in.st, code + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP)) send_mods();
 }
 static void type(uint32_t ch) { /* a second keyboard whose only key is this character */
   char map[512], sym[64];
@@ -672,6 +675,7 @@ static void type(uint32_t ch) { /* a second keyboard whose only key is this char
 static const uint32_t btn[6] = { 0, 0x110, 0x112, 0x111, 0x113, 0x114 };
 static void release_all(stream *s) {
   for (uint32_t k = 0; k < COUNT(s->keys); k++) if (s->keys[k]) { key(k, 0); s->keys[k] = 0; }
+  if (bv_lock_state(in.st, in.locks, 0, BV_LOCKS_NONE)) send_mods(); /* this keyboard outlives the viewer, so its Caps Lock would too */
   if (s->ptr) for (int b = 1; b < 6; b++) if (s->buttons >> b & 1) { zwlr_virtual_pointer_v1_button(s->ptr, ms(), btn[b], 0); zwlr_virtual_pointer_v1_frame(s->ptr); }
   s->buttons = 0; s->accx = s->accy = s->rel = 0;
 }
@@ -724,6 +728,7 @@ int32_t bv_hypr_host_input(uint64_t id, const bv_input *e, size_t n) {
       break;
     case BV_IN_SCROLL: scroll(s, WL_POINTER_AXIS_VERTICAL_SCROLL, e->y); scroll(s, WL_POINTER_AXIS_HORIZONTAL_SCROLL, e->x); break;
     case BV_IN_KEY: { uint32_t k = bv_hid_to_evdev(e->code); if (!k || k >= COUNT(s->keys) || e->value == 2 || s->keys[k] == !!e->value) break; key(k, e->value); s->keys[k] = !!e->value; break; }
+    case BV_IN_LOCKS: if (bv_lock_state(in.st, in.locks, e->code, (uint32_t)e->value & 7)) send_mods(); break;
     case BV_IN_TEXT: type(e->code); break;
     case BV_IN_RELEASE_ALL: release_all(s); break;
   }

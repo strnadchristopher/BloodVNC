@@ -347,6 +347,11 @@ static CGRect fit(CGSize src, CGSize dst) {
     [self input:(bv_input){.type = BV_IN_RELEASE_ALL}];
 }
 
+// The host's Caps Lock follows this Mac's. A Mac has no Num Lock.
+- (void)tellLocks:(NSEventModifierFlags)f {
+    [self input:(bv_input){.type = BV_IN_LOCKS, .code = f & NSEventModifierFlagCapsLock ? BV_LOCK_CAPS : 0, .value = BV_LOCK_CAPS}];
+}
+
 - (void)key:(uint32_t)usage value:(int32_t)v {
     if (usage == 0xFFFF) return;
     if (v) [_down addIndex:usage];
@@ -501,6 +506,7 @@ static int32_t hotkey(NSEvent *e) {
             return YES;
         }
         if (e.isARepeat && ![_down containsIndex:bvm_mac_to_hid(e.keyCode)]) return YES;  // its press wasn't sent either
+        if (!e.isARepeat) [self tellLocks:e.modifierFlags];
         [self key:bvm_mac_to_hid(e.keyCode) value:e.isARepeat ? 2 : 1];
         return YES;
     }
@@ -512,6 +518,7 @@ static int32_t hotkey(NSEvent *e) {
         if (u == 57) {  // caps lock reports one change per press
             [self key:u value:1];
             [self key:u value:0];
+            [self tellLocks:e.modifierFlags];
             return YES;
         }
         static const NSUInteger bit[8] = {NX_DEVICELCTLKEYMASK, NX_DEVICELSHIFTKEYMASK, NX_DEVICELALTKEYMASK, NX_DEVICELCMDKEYMASK,
@@ -636,6 +643,7 @@ static int32_t hotkey(NSEvent *e) {
 - (void)windowDidChangeBackingProperties:(NSNotification *)n { [self measure]; }
 - (void)windowDidBecomeKey:(NSNotification *)n {
     [self push:(bv_event){.type = BV_EV_FOCUS, .a = 1}];
+    [self tellLocks:NSEvent.modifierFlags];
     [self grab:(_flags & BV_VIEW_GRAB_KEYS) != 0];
 }
 - (void)windowDidResignKey:(NSNotification *)n {

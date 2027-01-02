@@ -15,7 +15,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static conn in;
 static struct zwlr_virtual_pointer_v1 *vp; static struct zwp_virtual_keyboard_v1 *vk, *vtext;
 static struct xkb_context *xctx; static struct xkb_keymap *xmap; static struct xkb_state *xst;
-static uint32_t mods[4]; static uint8_t held[32], held_btn;
+static uint32_t mods[4], locks[BV_LOCKS]; static uint8_t held[32], held_btn;
 
 /* ---- cursor ---- */
 static void c_enter(void *d, struct ext_image_copy_capture_cursor_session_v1 *c) { stream *s = d; s->inside = 1; s->moved = 1; }
@@ -130,6 +130,7 @@ int32_t wlr_input_open(void) {
   char *text = xmap ? xkb_keymap_get_as_string(xmap, XKB_KEYMAP_FORMAT_TEXT_V1) : NULL;
   if (!xst || !text) { free(text); wlr_input_close(); return bv_set_error(BV_E_FAIL, "no usable keyboard layout"); }
   vk = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(in.vkm, in.seat); set_keymap(vk, text); free(text);
+  bv_lock_mods(xmap, locks);
   vp = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(in.vpm, in.seat);
   if (wl_display_roundtrip(in.d) < 0) { wlr_input_close(); return bv_set_error(BV_E_PERMISSION, "the compositor refused remote input"); }
   return 0;
@@ -153,15 +154,18 @@ int32_t wlr_monitors(char *out, size_t cap) {
 
 /* ---- input ---- */
 static uint32_t stamp(void) { return (uint32_t)(bv_now() / 1000000); }
+static void send_mods(void) {
+  uint32_t m[4] = { xkb_state_serialize_mods(xst, XKB_STATE_MODS_DEPRESSED), xkb_state_serialize_mods(xst, XKB_STATE_MODS_LATCHED),
+                    xkb_state_serialize_mods(xst, XKB_STATE_MODS_LOCKED), xkb_state_serialize_layout(xst, XKB_STATE_LAYOUT_EFFECTIVE) };
+  if (memcmp(m, mods, sizeof m)) { memcpy(mods, m, sizeof m); zwp_virtual_keyboard_v1_modifiers(vk, m[0], m[1], m[2], m[3]); }
+}
 static void key(uint32_t code, int down) { /* evdev code */
   uint8_t bit = (uint8_t)(1 << (code & 7));
   if (code > 247 || !!(held[code >> 3] & bit) == down) return;
   held[code >> 3] ^= bit;
   zwp_virtual_keyboard_v1_key(vk, stamp(), code, (uint32_t)down);
   xkb_state_update_key(xst, code + 8, down ? XKB_KEY_DOWN : XKB_KEY_UP);
-  uint32_t m[4] = { xkb_state_serialize_mods(xst, XKB_STATE_MODS_DEPRESSED), xkb_state_serialize_mods(xst, XKB_STATE_MODS_LATCHED),
-                    xkb_state_serialize_mods(xst, XKB_STATE_MODS_LOCKED), xkb_state_serialize_layout(xst, XKB_STATE_LAYOUT_EFFECTIVE) };
-  if (memcmp(m, mods, sizeof m)) { memcpy(mods, m, sizeof m); zwp_virtual_keyboard_v1_modifiers(vk, m[0], m[1], m[2], m[3]); }
+  send_mods();
 }
 /* Typed characters use a second keyboard whose keys are exactly those characters, whatever the layout. */
 static void type_text(const uint32_t *cp, int n) {
@@ -239,7 +243,9 @@ int32_t bv_wlr_host_input(uint64_t id, const bv_input *ev, size_t n) {
     case BV_IN_RELEASE_ALL:
       for (uint32_t k = 0; k < 248; k++) key(k, 0);
       for (uint32_t b = 1; b <= 5; b++) button(b, 0);
+      if (bv_lock_state(xst, locks, 0, BV_LOCKS_NONE)) send_mods(); /* this keyboard outlives the viewer, so its Caps Lock would too */
       break;
+    case BV_IN_LOCKS: if (bv_lock_state(xst, locks, e->code, (uint32_t)e->value & 7)) send_mods(); moved = 0; break;
     default: moved = 0;
     }
     if (moved) zwlr_virtual_pointer_v1_frame(vp);

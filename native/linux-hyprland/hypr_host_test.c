@@ -8,6 +8,7 @@
  *   wsinput ID                 the same plus keys, on hidden workspace ID
  *   rel ID X Y DX DY N [EVERY [abs]]  goes to X,Y and clicks, then N relative moves of DX,DY pixels, clicking after each EVERY;
  *                              abs clicks with a position, as an uncaptured viewer does
+ *   locks ID                   Caps Lock and Num Lock must not outlive the viewer; presses them, so only on a test desktop
  *   cursor ID [seconds]        prints cursor updates */
 #include "bloodvnc.h"
 #include "bv_codec.h"
@@ -90,12 +91,35 @@ static int point(void) {
   }
   free(copy); return bad;
 }
+static int lock_is(const char *what, uint64_t s, bv_input e, int caps, int num) { /* sends e, then asks Hyprland about our keyboard */
+  static char js[1 << 16]; char *k; size_t n = 0; int c = -1, m = -1; bv_hypr_host_input(s, &e, 1); usleep(300000);
+  FILE *f = popen("hyprctl -j devices", "r"); if (f) { n = fread(js, 1, sizeof js - 1, f); pclose(f); } js[n] = 0;
+  for (k = js; (k = strstr(k, "\"name\": \"hl-virtual-keyboard")); k++) {
+    char *end = strchr(k, '}'), *a = strstr(k, "\"capsLock\": "), *b = strstr(k, "\"numLock\": ");
+    if (a && b && end && a < end && b < end) { c = (c > 0) | (a[12] == 't'); m = (m > 0) | (b[11] == 't'); }
+  }
+  int ok = c == caps && m == num; printf("%s %s: caps %d num %d\n", ok ? "ok  " : "FAIL", what, c, m); return !ok;
+}
+static int locks(long long id) {
+  uint64_t s = start(BV_TARGET_MONITOR, id, 0, 0, 0, 3); int bad = 0;
+  bv_input caps = { .type = BV_IN_KEY, .code = 0x39, .value = 1 }, num = { .type = BV_IN_KEY, .code = 0x53, .value = 1 }, gone = { .type = BV_IN_RELEASE_ALL };
+  bad += lock_is("nothing is on at the start", s, gone, 0, 0);
+  bad += lock_is("Caps Lock pressed", s, caps, 1, 0);
+  bad += lock_is("the viewer left", s, gone, 0, 0);
+  bad += lock_is("Num Lock pressed", s, num, 0, 1);
+  bad += lock_is("the viewer left", s, gone, 0, 0);
+  bad += lock_is("a viewer with both on", s, (bv_input){ .type = BV_IN_LOCKS, .code = 3, .value = 3 }, 1, 1);
+  bad += lock_is("and with Num Lock only", s, (bv_input){ .type = BV_IN_LOCKS, .code = 2, .value = 3 }, 0, 1);
+  bad += lock_is("the viewer left", s, gone, 0, 0);
+  bv_hypr_host_stream_stop(s); printf("%d failed\n", bad); return bad != 0;
+}
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IOLBF, 0); int r = bv_hypr_host_open(); if (r < 0) return die("open", r);
   const char *c = argc > 1 ? argv[1] : "list"; r = 0;
   if (!strcmp(c, "list")) { int n = bv_hypr_host_sessions(buf, sizeof buf); if (n < 0) return die("sessions", n); printf("%.*s\n", n, buf); }
   else if (!strcmp(c, "stream") && argc > 3) r = stream(argc, argv);
   else if (!strcmp(c, "point")) r = point();
+  else if (!strcmp(c, "locks") && argc > 2) r = locks(atoll(argv[2]));
   else if ((!strcmp(c, "keys") || !strcmp(c, "text")) && argc > 3) {
     uint64_t s = start(BV_TARGET_MONITOR, atoll(argv[2]), 0, 0, 0, 3); bv_input e[256]; size_t n = 0;
     if (*c == 't') for (char *p = argv[3]; *p && n < 256; p++) e[n++] = (bv_input){ .type = BV_IN_TEXT, .code = (uint8_t)*p };

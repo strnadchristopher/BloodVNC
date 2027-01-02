@@ -146,11 +146,22 @@ test "relative moves add up, and flags survive the longer layout" {
 
     let b = std.bytes.Bytes.new()
     for i in q { put_input_flags(mut b, i) }
-    put_input_flags(mut b, Input { kind: 8 })
+    put_input_flags(mut b, Input { kind: 9 })
     let got = get_inputs_flags(b)
     assert got.len() == 5 && got[1].x == 196608 && got[2].flags == 1 && got[3].flags == 0
     b.push_byte(0)
     assert get_inputs_flags(b).len() == 0
+}
+
+test "the state of the locks travels in both layouts" {
+    let b = std.bytes.Bytes.new()
+    put_input(mut b, Input { kind: 8, code: 1, value: 3 })
+    let got = get_inputs(b)
+    assert got.len() == 1 && got[0].kind == 8 && got[0].code == 1 && got[0].value == 3
+    let f = std.bytes.Bytes.new()
+    put_input_flags(mut f, Input { kind: 8, value: 3 })
+    let off = get_inputs_flags(f)
+    assert off.len() == 1 && off[0].kind == 8 && off[0].code == 0 && off[0].value == 3
 }
 
 priv fn v4(a: u8, b: u8, c: u8, d: u8) -> Vec<u8> { [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, a, b, c, d] }

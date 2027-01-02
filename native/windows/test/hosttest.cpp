@@ -1,5 +1,5 @@
 // Captures this desktop through bv_host_* and prints timings. Test machines only: it can move the pointer.
-//   hosttest SECONDS [OUT.h264] [input|rel|hold] [MONITOR [X]]
+//   hosttest SECONDS [OUT.h264] [input|rel|hold|locks] [MONITOR [X]]
 #include "../common.h"
 #include <stdlib.h>
 
@@ -69,7 +69,31 @@ static int rel_test(uint64_t s) {
   return bad;
 }
 
+// Another program's view of the locks: the state of a fresh process can't be out of date.
+static int locks_seen() {
+  wchar_t me[MAX_PATH], cmd[MAX_PATH + 16]; GetModuleFileNameW(nullptr, me, MAX_PATH); swprintf(cmd, MAX_PATH + 16, L"\"%ls\" lockstate", me);
+  STARTUPINFOW si = {}; si.cb = sizeof si; PROCESS_INFORMATION p = {}; DWORD r = 99;
+  if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &p)) return 99;
+  WaitForSingleObject(p.hProcess, 5000); GetExitCodeProcess(p.hProcess, &r); CloseHandle(p.hThread); CloseHandle(p.hProcess);
+  return (int)r;
+}
+static int lock_test(uint64_t s) { // leaves the locks as it found them. Waits longer than the host trusts its own count
+  int was = locks_seen(), bad = 0; const int C = BV_LOCK_CAPS, N = BV_LOCK_NUM;
+  auto step = [&](const char *what, uint32_t type, uint32_t code, int32_t value, int want) { send(s, type, code, 0, 0, value, 0); Sleep(600); bad += check(what, locks_seen(), want); };
+  for (int i = 0; i < 2; i++) { // no message loop here, as in the real host
+    step("viewer with both off", BV_IN_LOCKS, 0, C | N, 0);
+    step("Caps Lock pressed", BV_IN_KEY, 0x39, 1, C); step("and let go", BV_IN_KEY, 0x39, 0, C);
+    step("told it's on", BV_IN_LOCKS, C, C | N, C);
+    step("told both are on", BV_IN_LOCKS, C | N, C | N, C | N);
+    step("the viewer left", BV_IN_RELEASE_ALL, 0, 0, was);
+  }
+  step("Caps Lock pressed, no state sent", BV_IN_KEY, 0x39, 1, was ^ C); step("the viewer left", BV_IN_RELEASE_ALL, 0, 0, was);
+  printf("locks %s\n", bad ? "FAIL" : "PASS");
+  return bad;
+}
+
 int main(int c, char **v) {
+  if (c > 1 && !strcmp(v[1], "lockstate")) return (GetKeyState(VK_CAPITAL) & 1 ? BV_LOCK_CAPS : 0) | (GetKeyState(VK_NUMLOCK) & 1 ? BV_LOCK_NUM : 0);
   int secs = c > 1 ? atoi(v[1]) : 5;
   FILE *out = c > 2 && strcmp(v[2], "-") ? fopen(v[2], "wb") : nullptr;
   int32_t r = bv_host_open();
@@ -107,6 +131,7 @@ int main(int c, char **v) {
     printf("input %s\n", bad ? "FAIL" : "PASS");
   }
 
+  if (c > 3 && !strcmp(v[3], "locks")) { int bad = lock_test(s); bv_host_stream_stop(s); bv_host_close(); return bad; }
   if (c > 3 && !strcmp(v[3], "rel")) {
     rel_test(s);
     // hold a button and a key, then drop the stream: the host has to let go by itself

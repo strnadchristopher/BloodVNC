@@ -52,6 +52,8 @@ struct View {
   bool keys[256] = {};
   bool muted[256] = {}; // still down after a shortcut or release; ignored until let go
   uint32_t buttons = 0;
+  volatile LONG locks = 0;      // BV_LOCK_*: what the host is told
+  volatile LONG64 lock_at = 0;  // when a lock key last moved
   bool focused = false, over_overlay = false, tracking = false;
   HANDLE hook_thread = nullptr;
   DWORD hook_tid = 0;
@@ -180,6 +182,10 @@ void release_all(View *v) {
   push_input(v, BV_IN_RELEASE_ALL, 0, 0, 0, 0);
 }
 
+uint32_t lock_bit(uint32_t hid) { return hid == 0x39 ? BV_LOCK_CAPS : hid == 0x53 ? BV_LOCK_NUM : 0; }
+void tell_locks(View *v) { push_input(v, BV_IN_LOCKS, (uint32_t)v->locks, 0, 0, BV_LOCK_CAPS | BV_LOCK_NUM); }
+LONG locks_now() { return (GetKeyState(VK_CAPITAL) & 1 ? BV_LOCK_CAPS : 0) | (GetKeyState(VK_NUMLOCK) & 1 ? BV_LOCK_NUM : 0); } // main thread
+
 // Keys down right now stay quiet until they are let go, so their repeats never reach the host.
 void mute_held(View *v) { for (int i = 0; i < 256; i++) if (v->keys[i]) v->muted[i] = true; }
 
@@ -242,6 +248,9 @@ void key(View *v, uint32_t hid, bool down) {
     }
   }
   v->keys[hid] = down;
+  // Counted here, in the order of the keys: Windows itself knows about a lock only after the next keys have passed the hook.
+  if (uint32_t bit = lock_bit(hid)) { if (down && !was) InterlockedXor(&v->locks, (LONG)bit); InterlockedExchange64(&v->lock_at, (LONG64)GetTickCount64()); }
+  else if (down && !was) tell_locks(v);
   push_input(v, BV_IN_KEY, hid, 0, 0, down ? was ? 2 : 1 : 0);
 }
 
@@ -257,6 +266,7 @@ LRESULT CALLBACK hook_proc(int code, WPARAM wp, LPARAM lp) {
     bool ext = k->flags & LLKHF_EXTENDED;
     if (!scan) { UINT m = MapVirtualKeyW(k->vkCode, MAPVK_VK_TO_VSC_EX); scan = m & 0xff; ext = (m >> 8) == 0xe0; }
     uint32_t hid = bvw_hid_from_scan(scan, ext && scan != 0x36);
+    if (lock_bit(hid)) { key(v, hid, wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN); return CallNextHookEx(nullptr, code, wp, lp); } // the locks here must move too
     if (hid) {
       static bool kept[256]; // Windows never saw these go down, so it mustn't see them come up, and the reverse
       bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN, was = kept[hid];
@@ -648,6 +658,7 @@ void focus(View *v, bool on) {
   }
   hook_set(v, on && grabbing(v));
   push(v, BV_EV_FOCUS, on);
+  if (on) { v->locks = locks_now(); tell_locks(v); }
 }
 
 void fullscreen(View *v, bool on) {
@@ -722,6 +733,7 @@ LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       uint32_t scan = lp >> 16 & 0xff;
       uint32_t hid = bvw_hid_from_scan(scan, ext && scan != 0x36);
       bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+      if (lock_bit(hid) && v->hook_thread) return 0; // the hook has sent it
       if (hid == 0x46 && !down && !v->keys[hid]) key(v, hid, true); // Print Screen only reports its release
       key(v, hid, down);
       return 0;
@@ -990,6 +1002,9 @@ extern "C" int32_t bv_view_poll(uint64_t view, uint32_t timeout_ms, bv_event *ev
       }
       DispatchMessageW(&m);
     }
+    // Something else may have switched a lock, or another program took the key.
+    if (v->focused && !v->keys[0x39] && !v->keys[0x53] && GetTickCount64() - (uint64_t)v->lock_at > 500)
+      if (LONG now = locks_now(); now != v->locks) { v->locks = now; tell_locks(v); }
     int32_t n = 0;
     {
       Lock l(v->qlock);

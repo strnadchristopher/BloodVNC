@@ -116,6 +116,12 @@ int main(int argc, char **argv) {
   send1(s, (bv_input){ .type = BV_IN_KEY, .code = 0xe1, .value = 1 }); send1(s, (bv_input){ .type = BV_IN_KEY, .code = 4, .value = 1 });
   n = want(SDL_EVENT_TEXT_INPUT, &e); CHECK(n && !strcmp(e.text.text, "A"), "shift and A types \"%s\"", n ? e.text.text : "");
   send1(s, (bv_input){ .type = BV_IN_RELEASE_ALL }); n = want(SDL_EVENT_KEY_UP, &e); CHECK(n, "release all lets go of the keys"); drain(200);
+  /* locks: what the window sees must follow the viewer, and go when it goes */
+  struct { const char *what; bv_input e; SDL_Keymod on; } lk[] = {
+    { "Caps Lock pressed", { .type = BV_IN_KEY, .code = 0x39, .value = 1 }, SDL_KMOD_CAPS }, { "the viewer left with Caps Lock on", { .type = BV_IN_RELEASE_ALL }, 0 },
+    { "a viewer with Caps Lock and Num Lock on", { .type = BV_IN_LOCKS, .code = 3, .value = 3 }, SDL_KMOD_CAPS | SDL_KMOD_NUM },
+    { "Caps Lock off there", { .type = BV_IN_LOCKS, .code = 2, .value = 3 }, SDL_KMOD_NUM }, { "the viewer left with Num Lock on", { .type = BV_IN_RELEASE_ALL }, 0 } };
+  for (int i = 0; i < 5; i++) { send1(s, lk[i].e); drain(300); SDL_Keymod m = SDL_GetModState() & (SDL_KMOD_CAPS | SDL_KMOD_NUM); CHECK(m == lk[i].on, "%s: modifiers %#x", lk[i].what, m); }
   static const uint32_t say[] = { 0x20ac, 'z', 0x00e9, 0x4f60 }; bv_input t[4]; char text[64] = "";
   for (int i = 0; i < 4; i++) t[i] = (bv_input){ .type = BV_IN_TEXT, .code = say[i] };
   uint64_t t_in = SDL_GetTicksNS(); bv_host_input(s, t, 4); printf("     four input events took %.2f ms\n", (double)(SDL_GetTicksNS() - t_in) / 1e6);

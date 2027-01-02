@@ -96,7 +96,11 @@ static int device(const char *name, int is_pointer) {
     for (int i = 0; i < 4; i++) ioctl(fd, UI_SET_RELBIT, rel[i]);
     ioctl(fd, UI_SET_EVBIT, EV_ABS);
     for (int a = ABS_X; a <= ABS_Y; a++) ioctl(fd, UI_ABS_SETUP, &(struct uinput_abs_setup){ .code = (uint16_t)a, .absinfo = { .maximum = 65535 } });
-  } else for (int k = 1; k < 248; k++) ioctl(fd, UI_SET_KEYBIT, k);
+  } else {
+    for (int k = 1; k < 248; k++) ioctl(fd, UI_SET_KEYBIT, k);
+    ioctl(fd, UI_SET_EVBIT, EV_LED); /* the login screen shows its locks here, and locks.c reads them */
+    for (int l = LED_NUML; l <= LED_SCROLLL; l++) ioctl(fd, UI_SET_LEDBIT, l);
+  }
   if (ioctl(fd, UI_DEV_SETUP, &s) < 0 || ioctl(fd, UI_DEV_CREATE) < 0) { close(fd); return -1; }
   return fd;
 }

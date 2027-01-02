@@ -40,7 +40,7 @@ static struct {
   pthread_mutex_t qlock;
   bv_view_stats st;
   bv_event q[256]; int qn;
-  int in_overlay, focused, grab, scale; uint8_t down[232], btn; float wheel_x, wheel_y; /* down, btn: what the host thinks is held */
+  int in_overlay, focused, grab, scale, locks; /* locks: what the host was last told, -1 nothing yet */ uint8_t down[232], btn; float wheel_x, wheel_y; /* down, btn: what the host thinks is held */
   atomic_int capture; atomic_uint polls; int guarded, hush; /* hush: just released from a game that may still hold the host's pointer */
   bv_cursor at; int cw, ch;    /* the host's pointer, drawn while captured; under lock */
   int moved; uint64_t drawn;   /* `at` has yet to be shown; when anything was last drawn; under lock */
@@ -252,7 +252,10 @@ static void input(uint32_t type, uint32_t code, int x, int y, int value) {
   push((bv_event){ .type = BV_EV_INPUT, .input = { .type = type, .code = code, .x = x, .y = y, .value = value, .flags = flags } });
 }
 /* Later releases of these keys are then swallowed, because the host no longer has them down. */
-static void release_all(void) { input(BV_IN_RELEASE_ALL, 0, 0, 0, 0); memset(V.down, 0, sizeof V.down); V.btn = 0; }
+static void release_all(void) { input(BV_IN_RELEASE_ALL, 0, 0, 0, 0); memset(V.down, 0, sizeof V.down); V.btn = 0; V.locks = -1; }
+static int locks_now(void) { SDL_Keymod m = SDL_GetModState(); return (m & SDL_KMOD_CAPS ? BV_LOCK_CAPS : 0) | (m & SDL_KMOD_NUM ? BV_LOCK_NUM : 0); }
+static void tell_locks(void) { V.locks = locks_now(); input(BV_IN_LOCKS, (uint32_t)V.locks, 0, 0, BV_LOCK_CAPS | BV_LOCK_NUM); }
+static int is_lock(SDL_Scancode s) { return s == SDL_SCANCODE_CAPSLOCK || s == SDL_SCANCODE_NUMLOCKCLEAR; }
 static void button(uint32_t b, int down, int x, int y) {
   uint8_t bit = (uint8_t)(1 << b);
   if (b < 1 || b > 5 || (!down && !(V.btn & bit))) return;
@@ -360,6 +363,7 @@ static void on_event(const SDL_Event *e) {
   case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: push((bv_event){ .type = BV_EV_FULLSCREEN, .a = e->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN }); break;
   case SDL_EVENT_WINDOW_FOCUS_GAINED: case SDL_EVENT_WINDOW_FOCUS_LOST:
     V.focused = e->type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+    V.locks = -1;
     if (!V.focused) { capture_end(2); release_all(); }
     push((bv_event){ .type = BV_EV_FOCUS, .a = V.focused });
     break;
@@ -375,6 +379,7 @@ static void on_event(const SDL_Event *e) {
     if (e->key.scancode < 4 || e->key.scancode > 231) break; /* SDL scancodes are USB HID usages in this range */
     if (e->key.repeat || !e->key.down) { if (!V.down[e->key.scancode]) break; }
     V.down[e->key.scancode] = e->key.down;
+    if (e->key.down && !e->key.repeat && !is_lock(e->key.scancode)) tell_locks();
     input(BV_IN_KEY, (uint32_t)e->key.scancode, 0, 0, e->key.repeat ? 2 : e->key.down);
     break;
   }
@@ -413,6 +418,8 @@ API int32_t bv_view_poll(uint64_t v, uint32_t ms, bv_event *out, size_t max) {
   if (!V.qn && SDL_WaitEventTimeout(&e, pointer_due(ms > 0x7fffffff ? -1 : (int)ms))) {
     do { if (e.type == V.wake) take_cursor(); else on_event(&e); } while (V.qn < 250 && SDL_PollEvent(&e));
   }
+  /* A Wayland desktop says which locks are on only after giving the window the keyboard. */
+  if (V.focused && !V.down[SDL_SCANCODE_CAPSLOCK] && !V.down[SDL_SCANCODE_NUMLOCKCLEAR] && V.locks != locks_now()) tell_locks();
   int n = V.qn < (int)max ? V.qn : (int)max;
   memcpy(out, V.q, (size_t)n * sizeof *out);
   memmove(V.q, V.q + n, (size_t)(V.qn - n) * sizeof *out); V.qn -= n;

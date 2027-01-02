@@ -102,6 +102,18 @@ int main(int argc, char **argv) {
   send1(s, (bv_input){ .type = BV_IN_KEY, .code = 4, .value = 1 });
   xcb_key_press_event_t *k = (void *)want(XCB_KEY_PRESS); CHECK(k && k->detail == 38, "the A key");
   send1(s, (bv_input){ .type = BV_IN_RELEASE_ALL }); k = (void *)want(XCB_KEY_RELEASE); CHECK(k && k->detail == 38, "release all lets go of A");
+  /* locks: 57 is Caps Lock, 83 Num Lock. The pointer query reports the modifiers every program sees. */
+  #define LOCKS(want, what) do { usleep(100000); xcb_query_pointer_reply_t *q = xcb_query_pointer_reply(c, xcb_query_pointer(c, scr->root), NULL); \
+    CHECK(q && (q->mask & 0xff) == (want), what ": modifiers %#x", q ? q->mask & 0xff : 0u); free(q); } while (0)
+  LOCKS(0, "nothing is on at the start");
+  send1(s, (bv_input){ .type = BV_IN_KEY, .code = 57, .value = 1 }); send1(s, (bv_input){ .type = BV_IN_KEY, .code = 57 }); LOCKS(2, "Caps Lock pressed");
+  send1(s, (bv_input){ .type = BV_IN_RELEASE_ALL }); LOCKS(0, "the viewer left with Caps Lock on");
+  send1(s, (bv_input){ .type = BV_IN_KEY, .code = 83, .value = 1 }); send1(s, (bv_input){ .type = BV_IN_KEY, .code = 83 });
+  for (uint32_t h = 224; h < 228; h++) send1(s, (bv_input){ .type = BV_IN_KEY, .code = h, .value = 1 });
+  LOCKS(0x5d, "Num Lock on; Ctrl, Shift, Alt and Super held"); send1(s, (bv_input){ .type = BV_IN_RELEASE_ALL }); LOCKS(0, "the viewer left with all of them");
+  send1(s, (bv_input){ .type = BV_IN_LOCKS, .code = BV_LOCK_CAPS, .value = 3 }); LOCKS(2, "a viewer with Caps Lock on");
+  send1(s, (bv_input){ .type = BV_IN_LOCKS, .code = 0, .value = 3 }); LOCKS(0, "and off");
+  while (1) { xcb_generic_event_t *e = xcb_poll_for_event(c); if (!e) break; free(e); }
   send1(s, (bv_input){ .type = BV_IN_TEXT, .code = 0x20ac }); k = (void *)want(XCB_KEY_PRESS);
   if (k) { xcb_get_keyboard_mapping_reply_t *r = xcb_get_keyboard_mapping_reply(c, xcb_get_keyboard_mapping(c, k->detail, 1), NULL); CHECK(r && xcb_get_keyboard_mapping_keysyms(r)[0] == 0x010020ac, "typed a euro sign"); }
   else CHECK(0, "typed a euro sign");

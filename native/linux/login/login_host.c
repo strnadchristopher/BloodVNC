@@ -28,7 +28,7 @@ typedef struct {
 #define MAX_STREAM 4
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER, ask_lock = PTHREAD_MUTEX_INITIALIZER, in_lock = PTHREAD_MUTEX_INITIALIZER;
 static stream *streams[MAX_STREAM]; static uint64_t next_stream = 1;
-static uint8_t held[32], held_btn; static _Atomic uint64_t typed_ns;
+static uint8_t held[32], held_btn; static bv_locks locks; static _Atomic uint64_t typed_ns;
 /* The login screen draws its pointer in hardware, where a capture can't see it, so we send our own. */
 static pthread_mutex_t cur_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t cur_moved = PTHREAD_COND_INITIALIZER;
 static int cur_x = 32768, cur_y = 32768; static uint64_t cur_n = 1;
@@ -253,6 +253,7 @@ static void emit(int fd, int type, int code, int value) {
 static void key(uint32_t code, int down) {
   uint8_t bit = (uint8_t)(1 << (code & 7));
   if (!code || code > 247 || !!(held[code >> 3] & bit) == down) return;
+  if (down) bv_locks_pressed(&locks, code);
   held[code >> 3] ^= bit; emit(LOGIN_KEYS, EV_KEY, (int)code, down); emit(LOGIN_KEYS, EV_SYN, SYN_REPORT, 0);
 }
 static void button(uint32_t b, int down) {
@@ -288,7 +289,8 @@ int32_t bv_login_host_input(uint64_t id, const bv_input *ev, size_t n) {
     case BV_IN_BUTTON: if (have) { point(e, &m, &l); emit(LOGIN_POINTER, EV_SYN, SYN_REPORT, 0); } button(e->code, e->value != 0); break;
     case BV_IN_SCROLL: wheel(REL_WHEEL_HI_RES, REL_WHEEL, -e->y, &ry); wheel(REL_HWHEEL_HI_RES, REL_HWHEEL, e->x, &rx); break;
     case BV_IN_KEY: if (e->value != 2) key(bv_hid_to_evdev(e->code), e->value != 0); continue;
-    case BV_IN_RELEASE_ALL: for (uint32_t k = 1; k < 248; k++) key(k, 0); for (uint32_t b = 1; b <= 5; b++) button(b, 0); break;
+    case BV_IN_RELEASE_ALL: for (uint32_t k = 1; k < 248; k++) key(k, 0); for (uint32_t b = 1; b <= 5; b++) button(b, 0); bv_locks_end(&locks, key); break;
+    case BV_IN_LOCKS: bv_locks_set(&locks, e->code, (uint32_t)e->value & 7, key); continue;
     default: continue;
     }
     emit(LOGIN_POINTER, EV_SYN, SYN_REPORT, 0);

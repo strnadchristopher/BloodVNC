@@ -15,6 +15,22 @@ int32_t bv_put(uint8_t *buf, size_t cap, const char *s, size_t n);
 /* USB HID usage (page 7) to Linux evdev key code, 0 when there is none. X11 key codes are evdev + 8. */
 uint32_t bv_hid_to_evdev(uint32_t hid);
 
+/* locks.c. Bit i of a set is BV_LOCK_CAPS, _NUM, _SCROLL. */
+enum { BV_LOCKS = 3 };
+#define BV_LOCKS_NONE 0xffffffffu
+struct xkb_keymap; struct xkb_state;
+/* The modifier each lock key switches in this layout; 0 when the layout uses the key for something else. */
+void bv_lock_mods(struct xkb_keymap *map, uint32_t mods[BV_LOCKS]);
+/* Sets the `known` locks to `on`, or clears every locked and latched modifier (known = BV_LOCKS_NONE). Held keys and the
+ * chosen layout stay. 1 when that changed anything. */
+int bv_lock_state(struct xkb_state *s, const uint32_t mods[BV_LOCKS], uint32_t on, uint32_t known);
+/* For desktops that only take key presses: `press` taps a lock key when the lock is wrong. _pressed goes with every key that
+ * goes down. _end puts the locks back as they were before the viewer's first key. */
+typedef struct { uint32_t on, base, used; int miss[BV_LOCKS]; uint64_t at[BV_LOCKS]; } bv_locks;
+void bv_locks_pressed(bv_locks *l, uint32_t key);
+void bv_locks_set(bv_locks *l, uint32_t on, uint32_t known, void (*press)(uint32_t, int));
+void bv_locks_end(bv_locks *l, void (*press)(uint32_t, int));
+
 /* 1 when the library could be loaded (see dlstubs.sh). */
 int bv_dl_va(void); int bv_dl_va_drm(void); int bv_dl_drm(void); int bv_dl_gbm(void);
 int bv_dl_xcb(void); int bv_dl_xcb_shm(void); int bv_dl_xcb_damage(void); int bv_dl_xcb_xfixes(void);

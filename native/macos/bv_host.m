@@ -203,6 +203,7 @@ int32_t bv_host_sessions_wait(uint32_t timeout_ms) {
     uint32_t _clickButton;
     double _sx, _sy, _rx, _ry;  // scroll and movement smaller than one step, kept for the next
     NSMutableIndexSet *_keys;
+    BOOL _capsSeen, _capsBase;  // Caps Lock as it was before the viewer's first change, put back when it leaves
 
     // Pointer state, for bv_host_cursor.
     CGPoint _curPos;
@@ -489,18 +490,24 @@ static CGEventFlags modifier_bit(uint32_t usage) {
     _mods = f;
 }
 
+// on: 1, 0, or -1 for the other way round.
+- (void)caps:(int)on {
+    io_connect_t c = IO_OBJECT_NULL;
+    io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass));
+    if (s && !IOServiceOpen(s, mach_task_self(), kIOHIDParamConnectType, &c)) {
+        bool was = false;
+        if (!IOHIDGetModifierLockState(c, kIOHIDCapsLockState, &was)) {
+            if (!_capsSeen) _capsSeen = YES, _capsBase = was;
+            if (on != was) IOHIDSetModifierLockState(c, kIOHIDCapsLockState, !was);
+        }
+        IOServiceClose(c);
+    }
+    if (s) IOObjectRelease(s);
+}
+
 - (void)key:(uint32_t)usage value:(int32_t)v {
     if (usage == 57) {  // caps lock is a state, not a key, for synthetic events
-        if (v != 1) return;
-        io_connect_t c = IO_OBJECT_NULL;
-        io_service_t s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass));
-        if (s && !IOServiceOpen(s, mach_task_self(), kIOHIDParamConnectType, &c)) {
-            bool on = false;
-            IOHIDGetModifierLockState(c, kIOHIDCapsLockState, &on);
-            IOHIDSetModifierLockState(c, kIOHIDCapsLockState, !on);
-            IOServiceClose(c);
-        }
-        if (s) IOObjectRelease(s);
+        if (v == 1) [self caps:-1];
         return;
     }
     uint16_t k = bvm_hid_to_mac(usage);
@@ -561,6 +568,8 @@ static CGEventFlags modifier_bit(uint32_t usage) {
     NSIndexSet *held = [_keys copy];
     [held enumerateIndexesUsingBlock:^(NSUInteger u, BOOL *stop) { [self key:(uint32_t)u value:0]; }];
     for (uint32_t b = 1; b <= 5; b++) [self button:b down:NO];
+    if (_capsSeen) [self caps:_capsBase];
+    _capsSeen = NO;
 }
 
 - (int32_t)input:(const bv_input *)ev count:(size_t)n {
@@ -627,6 +636,7 @@ static CGEventFlags modifier_bit(uint32_t usage) {
             break;
         }
         case BV_IN_RELEASE_ALL: [self releaseAll]; break;
+        case BV_IN_LOCKS: if (e->value & BV_LOCK_CAPS) [self caps:e->code & BV_LOCK_CAPS ? 1 : 0]; break;
         default: break;
         }
     }

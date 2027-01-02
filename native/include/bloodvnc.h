@@ -68,10 +68,13 @@ enum {
   BV_IN_SCROLL = 3,  /* x, y: 1/120 of a wheel notch, positive right and down */
   BV_IN_KEY = 4,     /* code: USB HID usage (page 7), a physical key; value 1 down, 0 up, 2 repeat */
   BV_IN_TEXT = 5,    /* code: one Unicode scalar, for IME or pasted text */
-  BV_IN_RELEASE_ALL = 6, /* release every held key and button; sent on blur and disconnect */
-  BV_IN_REL_MOVE = 7 /* x, y: raw mouse counts since the last one, 16.16 fixed point, no acceleration
+  BV_IN_RELEASE_ALL = 6, /* release every held key and button, and undo what the viewer did to the locks; sent on blur and disconnect */
+  BV_IN_REL_MOVE = 7, /* x, y: raw mouse counts since the last one, 16.16 fixed point, no acceleration
                       * added and not scaled by picture or display size. Add pending ones, never drop one. */
+  BV_IN_LOCKS = 8    /* code: the BV_LOCK_* that are on at the viewer; value: the ones it knows about. Sent when the window gets
+                      * the keyboard and before each key press, so the host's locks can't drift from the viewer's. */
 };
+enum { BV_LOCK_CAPS = 1, BV_LOCK_NUM = 2, BV_LOCK_SCROLL = 4 };
 enum { BV_IN_NO_POS = 1u << 0 }; /* on BUTTON and SCROLL: ignore x, y as a position and leave the pointer where it is.
                                   * SCROLL still scrolls by its x, y. */
 /* 24 bytes. Absolute x and y are 0..65535 across the video image, whatever its pixel size. */

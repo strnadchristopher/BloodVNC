@@ -16,6 +16,7 @@
 #include <xcb/randr.h>
 #include <xcb/shm.h>
 #include <xcb/xcb.h>
+#include <xcb/xcbext.h>
 #include <xcb/xfixes.h>
 #include <xcb/xinput.h>
 #include <xcb/xtest.h>
@@ -131,6 +132,7 @@ void bv_x11_host_close(void) {
   pthread_mutex_lock(&in_lock); hang_up(&in); nspare = 0; pthread_mutex_unlock(&in_lock);
 }
 
+static void locks_open(void);
 static void find_spares(void) {
   const xcb_setup_t *s = xcb_get_setup(in.c);
   xcb_get_keyboard_mapping_reply_t *r = xcb_get_keyboard_mapping_reply(in.c, xcb_get_keyboard_mapping(in.c, s->min_keycode, s->max_keycode - s->min_keycode + 1), NULL);
@@ -155,6 +157,7 @@ int32_t bv_x11_host_open(void) {
     if (!ext(&in, need[i], NULL, NULL)) { hang_up(&in); hang_up(&ses); return bv_set_error(BV_E_UNSUPPORTED, "the X server lacks the %s extension", need[i]); }
   if (in.scr->root_depth != 24 && in.scr->root_depth != 32) { hang_up(&in); hang_up(&ses); return bv_set_error(BV_E_UNSUPPORTED, "only 24-bit X screens work"); }
   find_spares();
+  locks_open();
   ext(&ses, "RANDR", &ses_ev, NULL);
   free(xcb_randr_query_version_reply(ses.c, xcb_randr_query_version(ses.c, 1, 5), NULL));
   free(xcb_randr_query_version_reply(in.c, xcb_randr_query_version(in.c, 1, 5), NULL));
@@ -476,6 +479,37 @@ static void type_char(uint32_t cp) {
   fake(XCB_KEY_PRESS, spare[i], 0, 0); fake(XCB_KEY_RELEASE, spare[i], 0, 0);
 }
 
+/* ---- locks. Everyone at this computer shares them, so they go back to how they were when the viewer leaves. ---- */
+static uint8_t xkb_op; static uint32_t lock_mod[2], lock_base; static int lock_seen; /* in_lock. lock_mod: the modifier of Caps Lock and Num Lock, 0 when the layout has none */
+static uint32_t locks_on(void) { /* of this layout's modifiers, the ones locked now */
+  struct { uint8_t major, minor; uint16_t len, dev, pad; } q = { xkb_op, 4, 2, 0x100, 0 }; /* XkbGetState */
+  struct iovec v[4] = { { 0 }, { 0 }, { &q, sizeof q }, { 0 } }; xcb_protocol_request_t p = { 1, NULL, xkb_op, 0 };
+  uint8_t *r = xcb_wait_for_reply(in.c, xcb_send_request(in.c, XCB_REQUEST_CHECKED, v + 2, &p), NULL);
+  uint32_t on = r ? r[11] : 0; free(r);
+  return on & (lock_mod[0] | lock_mod[1]);
+}
+static void lock_to(uint32_t which, uint32_t on) {
+  struct { uint8_t major, minor; uint16_t len, dev; uint8_t affect, locks, lock_group, group, affect_latches, pad, pad2, latch_group; uint16_t latch; } q =
+    { xkb_op, 5, 4, 0x100, (uint8_t)which, (uint8_t)on, 0, 0, 0, 0, 0, 0, 0 }; /* XkbLatchLockState */
+  struct iovec v[4] = { { 0 }, { 0 }, { &q, sizeof q }, { 0 } }; xcb_protocol_request_t p = { 1, NULL, xkb_op, 1 };
+  if (which) xcb_send_request(in.c, 0, v + 2, &p);
+}
+static void locks_open(void) {
+  lock_seen = 0; memset(lock_mod, 0, sizeof lock_mod);
+  if (!ext(&in, "XKEYBOARD", NULL, &xkb_op)) return;
+  struct { uint8_t major, minor; uint16_t len, want_major, want_minor; } q = { xkb_op, 0, 2, 1, 0 }; /* XkbUseExtension */
+  struct iovec v[4] = { { 0 }, { 0 }, { &q, sizeof q }, { 0 } }; xcb_protocol_request_t p = { 1, NULL, xkb_op, 0 };
+  uint8_t *ok = xcb_wait_for_reply(in.c, xcb_send_request(in.c, XCB_REQUEST_CHECKED, v + 2, &p), NULL);
+  int can = ok && ok[1]; free(ok);
+  xcb_get_modifier_mapping_reply_t *m = can ? xcb_get_modifier_mapping_reply(in.c, xcb_get_modifier_mapping(in.c), NULL) : NULL;
+  if (!m) return;
+  const xcb_keycode_t *k = xcb_get_modifier_mapping_keycodes(m); int per = m->keycodes_per_modifier;
+  /* Shift and Control aren't locks: a layout can put those on the Caps Lock key. */
+  for (int i = 0; i < 8 * per; i++) { int mod = i / per; if (k[i] == 66 && mod == 1) lock_mod[0] = 2; if (k[i] == 77 && mod > 2) lock_mod[1] = 1u << mod; }
+  free(m);
+}
+static void locks_note(void) { if (!lock_seen) { lock_base = locks_on(); lock_seen = 1; } }
+
 int32_t bv_x11_host_input(uint64_t id, const bv_input *ev, size_t n) {
   int rx = 0, ry = 0, rw = 0, rh = 0;
   if (id) { stream *s = hold(id); if (!s) return BV_E_GONE; rx = s->rx; ry = s->ry; rw = s->rw; rh = s->rh; release(s); }
@@ -504,6 +538,7 @@ int32_t bv_x11_host_input(uint64_t id, const bv_input *ev, size_t n) {
       uint32_t kc = bv_hid_to_evdev(e->code);
       if (!kc || (kc += 8) > 255) continue;
       uint8_t bit = (uint8_t)(1 << (kc & 7));
+      if (kc == 66 || kc == 77) locks_note();
       if (e->value && !(held[kc >> 3] & bit)) { fake(XCB_KEY_PRESS, (uint8_t)kc, 0, 0); held[kc >> 3] |= bit; }
       else if (!e->value && (held[kc >> 3] & bit)) { fake(XCB_KEY_RELEASE, (uint8_t)kc, 0, 0); held[kc >> 3] &= (uint8_t)~bit; }
     } else if (e->type == BV_IN_TEXT) type_char(e->code);
@@ -511,6 +546,13 @@ int32_t bv_x11_host_input(uint64_t id, const bv_input *ev, size_t n) {
       for (int k = 0; k < 256; k++) if (held[k >> 3] & (1 << (k & 7))) fake(XCB_KEY_RELEASE, (uint8_t)k, 0, 0);
       for (int b = 1; b <= 5; b++) if (held_btn & (1 << b)) fake(XCB_BUTTON_RELEASE, (uint8_t)(b > 3 ? b + 4 : b), 0, 0);
       memset(held, 0, sizeof held); held_btn = 0; wheel_x = wheel_y = rel_x = rel_y = 0;
+      if (lock_seen) lock_to(lock_mod[0] | lock_mod[1], lock_base);
+      lock_seen = 0;
+    } else if (e->type == BV_IN_LOCKS) {
+      uint32_t which = (e->value & BV_LOCK_CAPS ? lock_mod[0] : 0) | (e->value & BV_LOCK_NUM ? lock_mod[1] : 0);
+      uint32_t on = (e->code & BV_LOCK_CAPS ? lock_mod[0] : 0) | (e->code & BV_LOCK_NUM ? lock_mod[1] : 0);
+      locks_note();
+      if ((locks_on() ^ on) & which) lock_to(which, on & which);
     }
   }
   xcb_flush(in.c);
